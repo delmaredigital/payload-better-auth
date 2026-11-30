@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Removed organization members no longer retain `req.user.activeOrganizationId`.** The strategy now exposes it only after verifying a current membership row in `membersCollection`, for both cookie sessions (affected since 0.3.3) and OAuth bearer tokens (affected since 0.6.3). Missing members or lookup errors leave organization context absent (fail closed). `activeTeamId` is dropped alongside an unverified organization; team membership itself is not verified by the strategy. Apps whose `membersCollection` option does not match their real members collection slug must set it correctly to receive organization context. Access rules should still not treat a cached or stale session as authoritative for membership.
+
 ### Documentation
 
 - Documentation moved to https://plugins.delmaredigital.com/docs/better-auth. The GitHub Pages site now redirects there.

@@ -1016,7 +1016,9 @@ export type BetterAuthStrategyOptions = {
    */
   usersCollection?: string
   /**
-   * The collection slug for organization members (used for organization role lookup)
+   * The collection slug for organization members, used to verify current membership
+   * before exposing activeOrganizationId and organizationRole on req.user.
+   * Must match the real members slug or organization context will be absent.
    * @default 'members'
    */
   membersCollection?: string
@@ -1089,11 +1091,17 @@ export function apiKeyPermissionsToScopes(permissions: unknown): string[] {
  *
  * Use this in your Users collection to authenticate via Better Auth sessions.
  *
- * Session fields (like `activeOrganizationId` from the organization plugin) are
- * automatically merged onto `req.user`, making them available in access control functions.
+ * Session fields are automatically merged onto `req.user`, making them available
+ * in access control functions. `activeOrganizationId` is only present when the
+ * strategy verified a current membership in `membersCollection`.
  *
- * If an active organization is set, the user's role in that organization is also
- * fetched and available as `req.user.organizationRole`.
+ * The verified member's role is available as `req.user.organizationRole`.
+ * `membersCollection` must match the real members slug or organization context
+ * will be absent. Access rules should not treat a cached or stale session as
+ * authoritative for membership.
+ * `activeTeamId` is passed through only when org membership is verified, but
+ * the strategy does not check team membership; access rules that scope by team
+ * must verify team membership themselves.
  *
  * @example
  * ```ts
@@ -1113,6 +1121,7 @@ export function apiKeyPermissionsToScopes(permissions: unknown): string[] {
  * ```ts
  * // In your access control:
  * export const orgReadAccess: Access = ({ req }) => {
+ *   // The strategy only exposes this ID after verifying current membership.
  *   if (!req.user?.activeOrganizationId) return false
  *   return {
  *     organization: { equals: req.user.activeOrganizationId }
@@ -1206,7 +1215,8 @@ export function betterAuthStrategy(
                     ? jwtPayload.scope.split(' ')
                     : Array.isArray(jwtPayload.scope) ? jwtPayload.scope : []
 
-                  // Look up org role if orgId is present
+                  // Verify current membership before exposing org context
+                  let hasOrgMembership = false
                   let orgRole: string | undefined
                   if (oauthOrgId) {
                     try {
@@ -1223,6 +1233,7 @@ export function betterAuthStrategy(
                         depth: 0,
                       })
                       if (memberships.docs.length > 0) {
+                        hasOrgMembership = true
                         orgRole = (memberships.docs[0] as { role?: string }).role
                       }
                     } catch {
@@ -1237,8 +1248,8 @@ export function betterAuthStrategy(
                     oauthScopes,
                     collection: usersCollection,
                     _strategy: 'better-auth' as const,
-                    ...(oauthOrgId ? { activeOrganizationId: oauthOrgId } : {}),
-                    ...(orgRole ? { organizationRole: orgRole } : {}),
+                    ...(hasOrgMembership ? { activeOrganizationId: oauthOrgId } : {}),
+                    ...(hasOrgMembership && orgRole ? { organizationRole: orgRole } : {}),
                   }
 
                   return { ...(responseHeadersResult ?? {}), user: oauthUser }
@@ -1290,7 +1301,7 @@ export function betterAuthStrategy(
           }
         }
 
-        // If there's an active organization, fetch the user's role in that org
+        // Verify current membership before retaining the session's org context
         let organizationRole: string | undefined
         if (sessionFields.activeOrganizationId) {
           try {
@@ -1308,9 +1319,14 @@ export function betterAuthStrategy(
             })
             if (memberships.docs.length > 0) {
               organizationRole = (memberships.docs[0] as { role?: string }).role
+            } else {
+              delete sessionFields.activeOrganizationId
+              delete sessionFields.activeTeamId
             }
           } catch {
-            // Members collection might not exist (org plugin not used), silently ignore
+            // Failed lookups must not leave unverified session org context
+            delete sessionFields.activeOrganizationId
+            delete sessionFields.activeTeamId
           }
         }
 

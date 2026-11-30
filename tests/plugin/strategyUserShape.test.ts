@@ -21,9 +21,11 @@ vi.mock('better-auth/oauth2', () => ({
 function createMockPayload(options: {
   users?: Record<string, unknown>[]
   members?: Record<string, unknown>[]
+  apiKeys?: Record<string, unknown>[]
+  membersError?: boolean
   usersCollection?: string
 } = {}) {
-  const { users = [], members = [], usersCollection = 'users' } = options
+  const { users = [], members = [], apiKeys = [], membersError = false, usersCollection = 'users' } = options
   return {
     find: vi.fn(async ({ collection, where, overrideAccess }: { collection: string; where: any; overrideAccess?: boolean }) => {
       // Payload 4's Local API defaults overrideAccess to false. The strategy runs
@@ -36,9 +38,10 @@ function createMockPayload(options: {
         const idFilter = where?.id?.equals
         return { docs: idFilter !== undefined ? users.filter((u) => u.id === idFilter) : users }
       }
-      if (collection === 'members') {
+      if (collection === 'members' || collection === 'apikeys') {
+        if (collection === 'members' && membersError) throw new Error('Members lookup failed')
         const andFilters = (where?.and ?? []) as Array<Record<string, { equals: unknown }>>
-        let filtered = [...members]
+        let filtered = [...(collection === 'members' ? members : apiKeys)]
         for (const filter of andFilters) {
           for (const [field, condition] of Object.entries(filter)) {
             if (condition?.equals !== undefined) {
@@ -235,6 +238,98 @@ describe('betterAuthStrategy — user shape on the session (cookie / API key) pa
     expect(result.responseHeaders).toBeUndefined()
   })
 
+  it.each([false, true])('omits session org and team context when membership is missing (lookup throws: %s)', async (membersError) => {
+    const mockPayload = createMockPayload({ users: [testUser], membersError })
+    mockPayload.betterAuth = cookieSession('user-1', { activeOrganizationId: 'org-removed', activeTeamId: 'team-removed' })
+
+    const result = await betterAuthStrategy({ idType: 'text' }).authenticate({
+      payload: mockPayload as any,
+      headers: createMockHeaders({ cookie: 'better-auth.session_token=abc' }),
+    })
+
+    expect(result.user?.id).toBe('user-1')
+    expect(result.user).not.toHaveProperty('activeOrganizationId')
+    expect(result.user).not.toHaveProperty('activeTeamId')
+    expect(result.user).not.toHaveProperty('organizationRole')
+  })
+
+  it.each([
+    { idType: 'text' as const, sessionOrgId: 'org-1', memberOrgId: 'org-1', sessionTeamId: 'team-1', teamId: 'team-1' },
+    { idType: 'number' as const, sessionOrgId: '42', memberOrgId: 42, sessionTeamId: '43', teamId: 43 },
+  ])('retains verified session org and team context with $idType IDs', async ({ idType, sessionOrgId, memberOrgId, sessionTeamId, teamId }) => {
+    const mockPayload = createMockPayload({
+      users: [testUser],
+      members: [{ user: 'user-1', organization: memberOrgId, role: 'owner' }],
+    })
+    mockPayload.betterAuth = cookieSession('user-1', { activeOrganizationId: sessionOrgId, activeTeamId: sessionTeamId })
+
+    const result = await betterAuthStrategy({ idType }).authenticate({
+      payload: mockPayload as any,
+      headers: createMockHeaders({ cookie: 'better-auth.session_token=abc' }),
+    })
+
+    expect(result.user).toMatchObject({ activeOrganizationId: memberOrgId, activeTeamId: teamId, organizationRole: 'owner' })
+    expect(mockPayload.find).toHaveBeenCalledWith(expect.objectContaining({
+      collection: 'members',
+      where: { and: [{ user: { equals: 'user-1' } }, { organization: { equals: memberOrgId } }] },
+    }))
+  })
+
+  it('omits session org context when membersCollection does not match the real slug', async () => {
+    const mockPayload = createMockPayload({
+      users: [testUser],
+      members: [{ user: 'user-1', organization: 'org-1', role: 'owner' }],
+    })
+    mockPayload.betterAuth = cookieSession('user-1', { activeOrganizationId: 'org-1' })
+
+    const result = await betterAuthStrategy({ idType: 'text', membersCollection: 'wrong-slug' }).authenticate({
+      payload: mockPayload as any,
+      headers: createMockHeaders({ cookie: 'better-auth.session_token=abc' }),
+    })
+
+    expect(result.user?.id).toBe('user-1')
+    expect(result.user).not.toHaveProperty('activeOrganizationId')
+    expect(result.user).not.toHaveProperty('organizationRole')
+  })
+
+  it.each([undefined, 'org-removed'])('resolves verified API-key org metadata after checking session org %s', async (sessionOrgId) => {
+    const mockPayload = createMockPayload({
+      users: [testUser],
+      members: [{ user: 'user-1', organization: 'org-key', role: 'member' }],
+      apiKeys: [{ id: 'key-1', referenceId: 'user-1', metadata: { organizationId: 'org-key' } }],
+    })
+    const mockAuth = cookieSession('user-1', {
+      id: 'key-1',
+      ...(sessionOrgId ? { activeOrganizationId: sessionOrgId } : {}),
+    })
+    mockPayload.betterAuth = mockAuth
+
+    const result = await betterAuthStrategy({ idType: 'text' }).authenticate({
+      payload: mockPayload as any,
+      headers: createMockHeaders({ 'x-api-key': 'sk_test_abc' }),
+    })
+
+    expect(result.user).toMatchObject({ activeOrganizationId: 'org-key', organizationRole: 'member' })
+    expect(mockAuth.api.getSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not leak an unverified session org on an API-key request without a verified metadata org', async () => {
+    const mockPayload = createMockPayload({
+      users: [testUser],
+      apiKeys: [{ id: 'key-1', referenceId: 'user-1', metadata: { organizationId: 'org-key' } }],
+    })
+    mockPayload.betterAuth = cookieSession('user-1', { id: 'key-1', activeOrganizationId: 'org-removed' })
+
+    const result = await betterAuthStrategy({ idType: 'text' }).authenticate({
+      payload: mockPayload as any,
+      headers: createMockHeaders({ 'x-api-key': 'sk_test_abc' }),
+    })
+
+    expect(result.user?.id).toBe('user-1')
+    expect(result.user).not.toHaveProperty('activeOrganizationId')
+    expect(result.user).not.toHaveProperty('organizationRole')
+  })
+
 })
 
 describe('betterAuthStrategy — OAuth JWT bearer path', () => {
@@ -330,7 +425,7 @@ describe('betterAuthStrategy — OAuth JWT bearer path', () => {
     expect(result.user?.organizationRole).toBe('owner')
   })
 
-  it('carries organizationId but no role when the user is not a member of that org', async () => {
+  it('omits organization context when the user is not a member of that org', async () => {
     verifyBearerToken.mockResolvedValue({ sub: 'user-1', organizationId: 'org-1' })
     const mockPayload = createMockPayload({ users: [testUser], members: [] })
     mockPayload.betterAuth = noSession()
@@ -341,8 +436,23 @@ describe('betterAuthStrategy — OAuth JWT bearer path', () => {
     })
 
     expect(result.user).not.toBeNull()
-    expect(result.user?.activeOrganizationId).toBe('org-1')
+    expect(result.user).not.toHaveProperty('activeOrganizationId')
     expect(result.user?.organizationRole).toBeUndefined()
+  })
+
+  it('omits OAuth organization context when the membership lookup throws', async () => {
+    verifyBearerToken.mockResolvedValue({ sub: 'user-1', organizationId: 'org-1' })
+    const mockPayload = createMockPayload({ users: [testUser], membersError: true })
+    mockPayload.betterAuth = noSession()
+
+    const result = await betterAuthStrategy({ idType: 'text' }).authenticate({
+      payload: mockPayload as any,
+      headers: createMockHeaders({ authorization: `Bearer ${jwt}` }),
+    })
+
+    expect(result.user?.id).toBe('user-1')
+    expect(result.user).not.toHaveProperty('activeOrganizationId')
+    expect(result.user).not.toHaveProperty('organizationRole')
   })
 
   it('fails closed when baseURL is not configured (never calls the verifier)', async () => {
