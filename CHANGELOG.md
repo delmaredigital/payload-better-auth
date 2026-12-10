@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0-next.6] - 2026-12-10
+
 ### BREAKING
 
 - Canary builds fall outside the supported Payload 4 range for this release. Upgrade to Payload 4 beta.13 or a later beta and match the versions of the database adapter and other Payload packages before installing this prerelease.
