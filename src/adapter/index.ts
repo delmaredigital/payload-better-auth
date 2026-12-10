@@ -7,13 +7,15 @@
  * @packageDocumentation
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   createAdapterFactory,
   type AdapterFactoryConfig,
   type CustomAdapter,
 } from 'better-auth/adapters'
 import type { DBAdapter, BetterAuthOptions } from 'better-auth'
-import { createPostgresAtomic, type AtomicWrites } from './atomic-postgres.js'
+import { type PayloadTransaction, withPayloadTransaction } from './transaction.js'
+import { createPostgresAtomic, lockPostgresRow, type AtomicWrites } from './atomic-postgres.js'
 import type {
   BasePayload,
   Where as PayloadWhere,
@@ -117,6 +119,12 @@ export type PayloadAdapterConfig = {
      * 'always' throws for them. 'never' always uses Payload's Local API.
      */
     atomicWrites?: AtomicWrites
+
+    /**
+     * Run Better Auth multi-step writes in a Payload database transaction when
+     * supported (default: true). Set false to commit each operation separately.
+     */
+    transaction?: boolean
 
     /**
      * Database type. Auto-detected from Payload's database adapter if not set.
@@ -272,6 +280,12 @@ export function payloadAdapter({
       }
     }
 
+    // Better Auth reads the root adapter's capability in the continuation of
+    // await adapter.transaction(). Enter before yielding so that continuation
+    // sees this invocation's outcome, even when another begin resolves first.
+    const outcome = new AsyncLocalStorage<{ fallback: boolean }>()
+    const activeAdapter = new AsyncLocalStorage<DBAdapter>()
+
     // Create adapter config for createAdapterFactory
     const factoryConfig: AdapterFactoryConfig = {
       adapterId: 'payload-adapter',
@@ -293,8 +307,23 @@ export function payloadAdapter({
       // the factory JSON.stringify `string[]`/`number[]` values on the way in, which
       // Payload rejects whenever the target field validates its shape.
       supportsArrays: true,
-      // Payload doesn't expose transaction API at collection level
-      transaction: false,
+      transaction: adapterConfig.transaction === false ? false : async (cb) => {
+        const joined = activeAdapter.getStore()
+        if (joined) return cb(joined)
+
+        const state = { fallback: false }
+        outcome.enterWith(state)
+        const payload = await getPayload()
+        const transactionID = await payload.db.beginTransaction()
+        if (!transactionID) {
+          state.fallback = true
+          return cb(adapter)
+        }
+        return withPayloadTransaction(payload.db, transactionID, scope => {
+          const scoped = createAdapter(scope)
+          return activeAdapter.run(scoped, () => cb(scoped))
+        })
+      },
       // Enable debug logs if configured
       debugLogs: enableDebugLogs,
     }
@@ -329,13 +358,54 @@ export function payloadAdapter({
 
     // Create the adapter using createAdapterFactory
     // The factory handles all schema-aware transformations for us
-    const adapterFactory = createAdapterFactory({
-      config: factoryConfig,
+    const createAdapter = (scope?: PayloadTransaction): DBAdapter => createAdapterFactory({
+      config: scope ? { ...factoryConfig, transaction: false } : factoryConfig,
       adapter: ({
         schema,
         getModelName,
         debugLog,
       }) => {
+        // Payload mutates Local API requests. Give concurrent operations their own
+        // request, and stop using the transaction if Payload rolled it back.
+        type LocalRequest = { transactionID: string | number }
+        async function local<T>(operation: (req?: LocalRequest) => Promise<T>): Promise<T> {
+          return scope ? scope.local(operation) : operation()
+        }
+
+        async function atomicWrite(args: Parameters<typeof postgresAtomic>[0]) {
+          if (!scope) return postgresAtomic(args)
+          return scope.run(() => postgresAtomic({ ...args, transactionID: scope.transactionID }))
+        }
+
+        // Bulk writes return per-document failures even when the call resolves.
+        // An enclosing transaction must roll back all the successful documents too.
+        function bulk<T extends { errors?: { message: string }[] }>(operation: (req?: LocalRequest) => Promise<T>) {
+          return local(async req => {
+            const result = await operation(req)
+            if (scope && result.errors?.length) throw new Error(result.errors[0].message)
+            return result
+          })
+        }
+
+        // A by-ID miss inside Payload may roll back the enclosing transaction.
+        // Lock on Postgres before entering the by-ID lifecycle. Other scoped
+        // stores use the where lifecycle, which accepts an empty result.
+        async function mutateByID<T>(
+          payload: BasePayload, collection: CollectionSlug, id: string | number,
+          operation: (req?: LocalRequest) => Promise<T>,
+        ) {
+          if (scope) return scope.local(async req => {
+            if (!await lockPostgresRow(payload, collection, id, req.transactionID)) return null
+            return operation(req)
+          })
+          try {
+            return await operation()
+          } catch (error) {
+            if (isNotFoundError(error)) return null
+            throw error
+          }
+        }
+
         // Set fieldName on reference fields so the factory maps userId→user, etc.
         // Payload uses relationship fields without the Id suffix.
         // Only do this for references to 'id' (primary key). Non-PK references
@@ -473,7 +543,8 @@ export function payloadAdapter({
         // which need the row (and its id) before they can write.
         const findOneDoc = async (
           model: string,
-          where: WhereClause[]
+          where: WhereClause[],
+          req?: LocalRequest,
         ): Promise<Record<string, unknown> | null> => {
           const payload = await getPayload()
           const collection = getCollection(model)
@@ -482,19 +553,22 @@ export function payloadAdapter({
           if (id !== null) {
             try {
               return (await payload.findByID({
+                req,
+                disableErrors: !!req,
                 collection,
                 id,
                 depth: 0,
                 overrideAccess: true,
               })) as Record<string, unknown>
             } catch (error) {
-              if (isNotFoundError(error)) return null
+              if (!req && isNotFoundError(error)) return null
               throw error
             }
           }
 
           const anchors = getAnchorClauses(where)
           const result = await payload.find({
+            req,
             collection,
             where: convertWhereToPayload(where),
             limit: anchors.length > 0 ? 100 : 1,
@@ -551,13 +625,14 @@ export function payloadAdapter({
             }
 
             try {
-              const result = await payload.create({
+              const result = await local(req => payload.create({
+                req,
                 collection,
                 data: data as Record<string, unknown>,
                 depth: 0,
                 // Bypass access control - Better Auth handles its own auth
                 overrideAccess: true,
-              })
+              }))
               // Return the raw Payload result (the DB truth) rather than merging
               // input over it. The factory maps Payload field names back to
               // Better Auth names on output; merging input back would re-inject
@@ -591,12 +666,14 @@ export function payloadAdapter({
               const id = extractSingleId(where)
               if (id !== null) {
                 try {
-                  const result = await payload.findByID({
+                  const result = await local(req => payload.findByID({
+                    req,
+                    disableErrors: !!scope,
                     collection,
                     id,
                     depth: join ? 1 : 0,
                     overrideAccess: true,
-                  })
+                  }))
                   if (enableDebugLogs) {
                     debugLog('findOne result (byID)', { collection, id, found: true })
                   }
@@ -627,13 +704,14 @@ export function payloadAdapter({
               // match that doesn't actually start/end with the value (false
               // negative for findOne).
               const anchors = getAnchorClauses(where as WhereClause[] | undefined)
-              const result = await payload.find({
+              const result = await local(req => payload.find({
+                req,
                 collection,
                 where: payloadWhere,
                 limit: anchors.length > 0 ? 100 : 1,
                 depth: join ? 1 : 0,
                 overrideAccess: true,
-              })
+              }))
 
               if (enableDebugLogs) {
                 debugLog('findOne result', { collection, totalDocs: result.totalDocs, found: result.docs.length > 0 })
@@ -699,7 +777,8 @@ export function payloadAdapter({
             // result sets; deeper pagination on anchored operators is best-effort.
             const anchors = getAnchorClauses(where as WhereClause[] | undefined)
             if (anchors.length > 0) {
-              const scan = await payload.find({
+              const scan = await local(req => payload.find({
+                req,
                 collection,
                 where: payloadWhere,
                 limit: 1000,
@@ -707,7 +786,7 @@ export function payloadAdapter({
                 sort,
                 depth: join ? 1 : 0,
                 overrideAccess: true,
-              })
+              }))
               const filtered = scan.docs.filter((d) =>
                 matchesAnchors(d as Record<string, unknown>, anchors)
               )
@@ -716,7 +795,8 @@ export function payloadAdapter({
             }
 
             if (offset && offset % effectiveLimit !== 0) {
-              const result = await payload.find({
+              const result = await local(req => payload.find({
+                req,
                 collection,
                 where: payloadWhere,
                 limit: offset + effectiveLimit,
@@ -724,11 +804,12 @@ export function payloadAdapter({
                 sort,
                 depth: join ? 1 : 0,
                 overrideAccess: true,
-              })
+              }))
               return result.docs.slice(offset)
             }
 
-            const result = await payload.find({
+            const result = await local(req => payload.find({
+              req,
               collection,
               where: payloadWhere,
               limit: effectiveLimit,
@@ -736,7 +817,7 @@ export function payloadAdapter({
               sort,
               depth: join ? 1 : 0,
               overrideAccess: true,
-            })
+            }))
 
             return result.docs
           },
@@ -749,35 +830,25 @@ export function payloadAdapter({
               debugLog('update', { collection, model, where, data })
             }
 
-            // Optimize for single ID queries
             const id = extractSingleId(where)
-            if (id !== null) {
-              try {
-                const result = await payload.update({
-                  collection,
-                  id,
-                  data: data as Record<string, unknown>,
-                  depth: 0,
-                  overrideAccess: true,
-                })
-                warnDroppedKeys('update', model, collection, data as Record<string, unknown>, result as Record<string, unknown>)
-                return result as unknown as typeof data
-              } catch (error) {
-                // Row already gone (e.g. concurrent session revocation) — BA
-                // expects null, not a 500.
-                if (isNotFoundError(error)) return null
-                throw error
-              }
+            if (id !== null && (!scope || payload.db.name === 'postgres')) {
+              const result = await mutateByID(payload, collection, id, req => payload.update({
+                req, collection, id, data: data as Record<string, unknown>, depth: 0, overrideAccess: true,
+              }))
+              if (!result) return null
+              warnDroppedKeys('update', model, collection, data as Record<string, unknown>, result as Record<string, unknown>)
+              return result as unknown as typeof data
             }
 
             const payloadWhere = convertWhereToPayload(where)
-            const result = await payload.update({
+            const result = await bulk(req => payload.update({
+              req,
               collection,
               where: payloadWhere,
               data: data as Record<string, unknown>,
               depth: 0,
               overrideAccess: true,
-            })
+            }))
 
             if (!result.docs[0]) return null
             warnDroppedKeys('update', model, collection, data as Record<string, unknown>, result.docs[0] as Record<string, unknown>)
@@ -794,13 +865,14 @@ export function payloadAdapter({
 
             const payloadWhere = convertWhereToPayload(where)
 
-            const result = await payload.update({
+            const result = await bulk(req => payload.update({
+              req,
               collection,
               where: payloadWhere,
               data: data as Record<string, unknown>,
               depth: 0,
               overrideAccess: true,
-            })
+            }))
 
             // Payload bulk ops are per-doc and can partially fail; `docs.length`
             // alone would report those failures as successes to Better Auth.
@@ -824,25 +896,14 @@ export function payloadAdapter({
               debugLog('delete', { collection, model, where })
             }
 
-            // Optimize for single ID queries
             const id = extractSingleId(where)
-            if (id !== null) {
-              try {
-                await payload.delete({
-                  collection,
-                  id,
-                  overrideAccess: true,
-                })
-              } catch (error) {
-                // Delete-not-found is a silent no-op in BA's reference adapters
-                // (double sign-out, expired-verification cleanup, etc.).
-                if (!isNotFoundError(error)) throw error
-              }
+            if (id !== null && (!scope || payload.db.name === 'postgres')) {
+              await mutateByID(payload, collection, id, req => payload.delete({ req, collection, id, overrideAccess: true }))
               return
             }
 
             const payloadWhere = convertWhereToPayload(where)
-            await payload.delete({ collection, where: payloadWhere, overrideAccess: true })
+            await bulk(req => payload.delete({ req, collection, where: payloadWhere, overrideAccess: true }))
           },
 
           deleteMany: async ({ model, where }) => {
@@ -855,11 +916,12 @@ export function payloadAdapter({
 
             const payloadWhere = convertWhereToPayload(where)
 
-            const result = await payload.delete({
+            const result = await bulk(req => payload.delete({
+              req,
               collection,
               where: payloadWhere,
               overrideAccess: true,
-            })
+            }))
 
             const deleteErrors = (result as { errors?: unknown[] }).errors
             if (deleteErrors && deleteErrors.length > 0) {
@@ -884,25 +946,40 @@ export function payloadAdapter({
             }
 
             if (resolvedDbType === 'postgres') {
-              const atomic = await postgresAtomic({ payload, collection, where, consume: true })
+              const atomic = await atomicWrite({ payload, collection, where, consume: true })
               if (atomic !== undefined) return atomic as never
             }
 
-            const doc = await findOneDoc(model, where as WhereClause[])
-            if (!doc) return null
+            const postgres = payload.db?.name === 'postgres'
+            const singleID = extractSingleId(where)
+            const consume = async (req?: LocalRequest) => {
+              const doc = await findOneDoc(model, where, req)
+              if (!doc) return null
+              const id = doc.id as string | number
+              if (!req) {
+                await payload.delete({ collection, id, overrideAccess: true })
+                return doc
+              }
+              if (postgres && !await lockPostgresRow(payload, collection, id, req.transactionID)) return null
+              if (postgres && singleID === null) {
+                // The credential may have changed while waiting for the lock.
+                const result = await payload.find({
+                  req, collection, where: { and: [{ id: { equals: id } }, convertWhereToPayload(where)] },
+                  limit: 1, depth: 0, overrideAccess: true,
+                })
+                if (!result.docs[0] || !matchesAnchors(result.docs[0], getAnchorClauses(where))) return null
+              }
+              const deleted = await payload.delete({ req, collection, id, depth: 0, overrideAccess: true })
+              return deleted && String(deleted.id) === String(id) ? deleted : null
+            }
 
-            const id = (doc as Record<string, unknown>).id as string | number
+            if (scope) return await scope.local(consume) as never
             try {
-              await payload.delete({ collection, id, overrideAccess: true })
+              return await consume() as never
             } catch (error) {
-              // A concurrent consumer already removed the row — Payload 404s.
-              // Returning null (rather than the row we read) is what keeps
-              // single-use credentials single-use.
               if (isNotFoundError(error)) return null
               throw error
             }
-
-            return doc as never
           },
 
           incrementOne: async ({ model, where, increment, set }) => {
@@ -914,7 +991,7 @@ export function payloadAdapter({
             }
 
             if (resolvedDbType === 'postgres') {
-              const atomic = await postgresAtomic({ payload, collection, where, increment, set })
+              const atomic = await atomicWrite({ payload, collection, where, increment, set })
               if (atomic !== undefined) return atomic as never
             }
 
@@ -925,7 +1002,7 @@ export function payloadAdapter({
             // so a racing writer's update matches no row; we then re-read and
             // retry instead of silently clobbering their write.
             for (let attempt = 0; attempt < INCREMENT_ONE_MAX_ATTEMPTS; attempt++) {
-              const doc = await findOneDoc(model, where as WhereClause[])
+              const doc = await local(req => findOneDoc(model, where, req))
               if (!doc) return null
 
               const current = doc as Record<string, unknown>
@@ -951,13 +1028,14 @@ export function payloadAdapter({
                 ],
               }
 
-              const result = await payload.update({
+              const result = await bulk(req => payload.update({
+                req,
                 collection,
                 where: guard,
                 data,
                 depth: 0,
                 overrideAccess: true,
-              })
+              }))
 
               const updated = result.docs[0]
               if (updated) {
@@ -986,19 +1064,33 @@ export function payloadAdapter({
 
             const payloadWhere = where ? convertWhereToPayload(where) : {}
 
-            const result = await payload.count({
+            const result = await local(req => payload.count({
+              req,
               collection,
               where: payloadWhere,
               overrideAccess: true,
-            })
+            }))
 
             return result.totalDocs
           },
         } as CustomAdapter
       },
-    })
+    })(options)
 
-    return adapterFactory(options)
+    const adapter = createAdapter()
+    if (adapter.options && factoryConfig.transaction !== false) {
+      const config = adapter.options.adapterConfig
+      // The factory caches its transaction implementation. Expose the outcome
+      // to Better Auth without modifying the config used for execution.
+      adapter.options = {
+        ...adapter.options,
+        adapterConfig: {
+          ...config,
+          get transaction() { return outcome.getStore()?.fallback ? false : config.transaction },
+        },
+      }
+    }
+    return adapter
   }
 }
 

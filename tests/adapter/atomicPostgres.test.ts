@@ -22,7 +22,7 @@ afterEach(() => vi.restoreAllMocks())
 const table = pgTable('custom_auth_counters', {
   id: uuid('id'), count: numeric('failed_verification_count', { mode: 'number' }),
   label: text('display_label'), user: uuid('user_id'), lockedUntil: timestamp('locked_until', { mode: 'string', withTimezone: true }),
-  enabled: boolean('enabled'), updatedAt: timestamp('updated_at', { mode: 'string', withTimezone: true }),
+  deletedAt: timestamp('deleted_at'), enabled: boolean('enabled'), updatedAt: timestamp('updated_at', { mode: 'string', withTimezone: true }),
 })
 const fields = Object.fromEntries([
   ['count', 'number'], ['label', 'text'], ['user', 'relationship'], ['lockedUntil', 'date'], ['enabled', 'checkbox'], ['updatedAt', 'date'],
@@ -119,6 +119,25 @@ describe('one guarded write and Payload-shaped returning row', () => {
       expect(f.statements[0].params.at(-1)).toBe(id)
     }
   })
+  it.each([true, false])('uses only the registered transaction for atomic SQL (consume=%s)', async consume => {
+    const pool = fixture()
+    const tx = fixture([{ id, count: 2, lockedUntil: null, updatedAt: null, deletedAt: null }])
+    const atomic = mod.createPostgresAtomic({ atomicWrites: 'always' })
+    const args = {
+      payload: pool.payload as unknown as BasePayload, collection: 'twoFactors',
+      where: [{ field: 'id', value: id }], transactionID: 'tx', consume, increment: { count: 1 },
+    }
+    await expect(atomic(args)).rejects.toThrow('registry is unavailable')
+    for (const sessions of [{}, { tx: {} }]) {
+      Object.assign(pool.payload.db, { sessions })
+      await expect(atomic(args)).rejects.toThrow('connection is unavailable')
+    }
+    Object.assign(pool.payload.db, { sessions: { tx: { db: tx.payload.db.drizzle } } })
+    expect(await atomic(args)).toMatchObject({ id, count: 2 })
+    expect(tx.statements).toHaveLength(1)
+    expect(tx.statements[0].sql).toMatch(consume ? /^delete/ : /^update/)
+    expect(pool.statements).toEqual([])
+  })
   it('unsupported predicates and non-Postgres adapters never issue SQL', async () => {
     const f = fixture()
     expect(await mod.postgresAtomic({ payload: f.payload as unknown as BasePayload, collection: 'twoFactors', where: [{ field: 'label', operator: 'contains', value: 'x' }], increment: { count: 1 } })).toBeUndefined()
@@ -196,12 +215,46 @@ describe('Postgres selection through the Better Auth adapter factory', () => {
     const f = fixture(rows)
     const payload = createMockPayload({ documents: { sessions: [{ id, count: 1, label: 'safe' }] } })
     const config = { ...f.payload.collections.twoFactors.config, slug: 'sessions', ...configOverrides }
+    // Local lifecycle writes lock on the transaction connection. Keep its wire
+    // trace separate so the assertions below still prohibit all pool SQL.
+    const transaction = drizzle(async (sql, params) => {
+      expect(sql).toMatch(/select .* for update$/)
+      return { rows: [[params[0]]] }
+    })
     Object.assign(payload, {
-      db: { ...f.payload.db, tableNameMap: new Map([['sessions', 'custom_auth_counters']]) },
+      db: {
+        ...f.payload.db, tableNameMap: new Map([['sessions', 'custom_auth_counters']]),
+        beginTransaction: async () => 'local-tx', sessions: { 'local-tx': { db: transaction } },
+        commitTransaction: vi.fn(), rollbackTransaction: vi.fn(),
+      },
       collections: { sessions: { config } },
     })
     return { ...f, payload, config, adapter: payloadAdapter({ payloadClient: payload, adapterConfig })(options) }
   }
+
+  it('preserves standalone Local API consume when transactions are disabled', async () => {
+    const f = adapterFixture([], { atomicWrites: 'never', transaction: false })
+    f.payload.db.beginTransaction = vi.fn().mockResolvedValue(null)
+    expect(await f.adapter.consumeOne({ model: 'session', where: [{ field: 'id', value: id }] })).toMatchObject({ id })
+    expect(f.payload.db.beginTransaction).not.toHaveBeenCalled()
+    expect(f.payload.delete).toHaveBeenCalledOnce()
+  })
+
+  it('returns a miss when the row was deleted before the scoped lock', async () => {
+    const f = adapterFixture([], { atomicWrites: 'never' })
+    const tx = fixture([])
+    Object.assign(f.payload.db, { sessions: { 'local-tx': { db: tx.payload.db.drizzle } } })
+    const args = { model: 'session', where: [{ field: 'id', value: id }] }
+    await f.adapter.transaction(async scoped => {
+      expect(await scoped.update({ ...args, update: { count: 2 } })).toBeNull()
+      await scoped.delete(args)
+      expect(await scoped.consumeOne(args)).toBeNull()
+    })
+    expect(tx.statements.map(s => s.sql)).toEqual(Array(3).fill(expect.stringMatching(/for update$/)))
+    expect(f.payload.delete).not.toHaveBeenCalled()
+    expect(f.payload.update).not.toHaveBeenCalled()
+    expect(f.payload.db.commitTransaction).toHaveBeenCalledOnce()
+  })
 
   const hook = () => undefined
   const shapes = [

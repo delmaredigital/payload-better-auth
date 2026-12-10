@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### BREAKING
+
+- Canary builds fall outside the supported Payload 4 range for this release. Upgrade to Payload 4 beta.13 or a later beta and match the versions of the database adapter and other Payload packages before installing this prerelease.
+
+### Fixed
+
+- Brings 0.15.0's transaction support to the Payload 4 line. A failed invitation acceptance rolls back the new membership on transactional databases. Set `adapterConfig.transaction: false` to keep per-operation writes. The plugin adds no schema migration.
+
 ## [0.40.0-next.5] - 2026-12-09
 
 ### BREAKING
