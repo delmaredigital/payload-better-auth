@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### BREAKING
+
+- **Requires Payload 4 `>=4.0.0-beta.13`** (was `>=4.0.0-beta.0`; the canary range `>=4.0.0-canary.37` is unchanged), and matches the floors that beta sets for itself: `next` `>=16.4.5 <17` (was `>=16.4.1`), `react` `>=19.3.1 <20` (was `>=19.2.1`) and Node `^24.22.3 || >=26.13.1` (was `>=24.22.1`; Node 25 is no longer accepted). Beta.13 is the only Payload 4 version the plugin is tested against, and beta.12 includes access-control fixes.
+
+  **Migration:** upgrade `payload`, `@payloadcms/next`, `@payloadcms/ui` and your database adapter to `4.0.0-beta.13`, plus Next.js, React and Node to the versions above, following Payload's beta release notes. The one schema change in that range is Payload's own: beta.9 adds `label`, `type` and `details` columns to each `<collection>_sessions` table on SQL adapters, so run `payload migrate:create` and `payload migrate`. The plugin's generated collections and behaviour are unchanged.
+
 ## [0.40.0-next.4] - 2026-12-09
 
 ### Fixed

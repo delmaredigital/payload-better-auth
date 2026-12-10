@@ -12,6 +12,8 @@ Better Auth adapter and plugins for Payload CMS. Enables seamless integration be
 
 **Documentation:** [plugins.delmaredigital.com/docs/better-auth](https://plugins.delmaredigital.com/docs/better-auth) · [Overview](https://plugins.delmaredigital.com/better-auth)
 
+> ⚠️ **Upgrading to 0.40.0-next.5? It requires Payload 4 `>=4.0.0-beta.13`**, and matches that beta's own floors: Next.js `>=16.4.5`, React `>=19.3.1` and Node `^24.22.3 || >=26.13.1`. If you're on an earlier beta, upgrade Payload first and follow its release notes (beta.9 adds three columns to each `<collection>_sessions` table, so run `payload migrate:create`). The plugin's own behaviour is unchanged. Details in the [CHANGELOG](CHANGELOG.md).
+
 > ⚠️ **0.40.0-next.0 raises the minimum peer versions, for security fixes only.** Better Auth `>=1.7.7` (critical Magic Link account takeover, fixed 1.7.7), Next.js `>=16.4.1` (two critical RCEs, fixed 16.4.1) and Node `>=24.22.1` (the first 24.x with the October 2026 Node.js security fixes). The Payload 4 range is unchanged; the betas already contain Payload's October fixes. The plugin's own behaviour is unchanged. **If you applied the 0.11.0 `account.issuer` migration, run the cleanup migration first** (Better Auth 1.7.3 reverted that schema; see below). This line was renumbered from `0.14.0-next.x`; details in the [CHANGELOG](CHANGELOG.md).
 
 ## Payload 4
@@ -21,11 +23,11 @@ Better Auth adapter and plugins for Payload CMS. Enables seamless integration be
 | You run | Install | npm tag |
 |---|---|---|
 | Payload 3 (`>=3.90 <4`) | `pnpm add @delmaredigital/payload-better-auth` | `latest` (0.14.x) |
-| Payload 4 beta (`>=4.0.0-beta.0`, or canary `>=4.0.0-canary.37`) | `pnpm add @delmaredigital/payload-better-auth@next` | `next` (0.40.0-next.x) |
+| Payload 4 beta (`>=4.0.0-beta.13`, or canary `>=4.0.0-canary.37`) | `pnpm add @delmaredigital/payload-better-auth@next` | `next` (0.40.0-next.x) |
 
 **Trying it on Payload 4:**
 
-- **Requirements:** `payload` / `@payloadcms/ui` `>=4.0.0-beta.0` (or canary `>=4.0.0-canary.37`), `next` `>=16.4.1`, Node `>=24.22.1`, plus the rest of [Payload's v4 migration guide](https://github.com/payloadcms/payload/blob/main/docs/migration-guide/v4.mdx). Better Auth requirements are unchanged.
+- **Requirements:** `payload` / `@payloadcms/ui` `>=4.0.0-beta.13` (or canary `>=4.0.0-canary.37`), `next` `>=16.4.5`, `react` `>=19.3.1`, Node `^24.22.3 || >=26.13.1`, plus the rest of [Payload's v4 migration guide](https://github.com/payloadcms/payload/blob/main/docs/migration-guide/v4.mdx). Better Auth requirements are unchanged.
 - **Pin an exact version** (e.g. `@delmaredigital/payload-better-auth@0.40.0-next.0`). Prereleases follow Payload's betas and canaries and can change from one build to the next.
 - **Already handled, on both majors:** the plugin's Local API lookups pass `overrideAccess: true` explicitly (Payload 4 flips the default to `false`), and its generated auth collections opt out of Payload 4's default versioning, so you get no `_versions` tables holding old sessions, tokens or password hashes.
 - **Known gap:** the plugin's admin screens (passkeys, two-factor, API keys) still use Payload 3's `--theme-*` CSS variables, which Payload 4 retires, so their styling is off. Sign-in, sessions and access control are unaffected.
@@ -53,7 +55,7 @@ For AI-assisted exploration: [DeepWiki](https://deepwiki.com/delmaredigital/payl
 pnpm add @delmaredigital/payload-better-auth@next better-auth
 ```
 
-**Requirements:** `payload` >= 4.0.0-beta.0 (or canary >= 4.0.0-canary.37) · `better-auth` >= 1.7.7 · `next` >= 16.4.1 · `react` >= 19.2.1 · Node >= 24.22.1. Works with either Payload 4 adapter.
+**Requirements:** `payload` >= 4.0.0-beta.13 (or canary >= 4.0.0-canary.37) · `better-auth` >= 1.7.7 · `next` >= 16.4.5 · `react` >= 19.3.1 · Node `^24.22.3 || >=26.13.1`. Works with either Payload 4 adapter.
 
 On Payload 3, use the 0.14.x line.
 

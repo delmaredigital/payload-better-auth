@@ -104,12 +104,12 @@
   "peerDependencies": {
     "@better-auth/api-key": ">=1.7.7 <2",
     "@better-auth/passkey": ">=1.7.7 <2",
-    "@payloadcms/next": ">=4.0.0-beta.0 <4.0.0-canary.0 || >=4.0.0-canary.37 <5",
-    "@payloadcms/ui": ">=4.0.0-beta.0 <4.0.0-canary.0 || >=4.0.0-canary.37 <5",
+    "@payloadcms/next": ">=4.0.0-beta.13 <4.0.0-canary.0 || >=4.0.0-canary.37 <5",
+    "@payloadcms/ui": ">=4.0.0-beta.13 <4.0.0-canary.0 || >=4.0.0-canary.37 <5",
     "better-auth": ">=1.7.7 <2",
-    "next": ">=16.4.1 <17",
-    "payload": ">=4.0.0-beta.0 <4.0.0-canary.0 || >=4.0.0-canary.37 <5",
-    "react": ">=19.2.1 <20"
+    "next": ">=16.4.5 <17",
+    "payload": ">=4.0.0-beta.13 <4.0.0-canary.0 || >=4.0.0-canary.37 <5",
+    "react": ">=19.3.1 <20"
   },
   "peerDependenciesMeta": {
     "@better-auth/api-key": {
@@ -163,7 +163,7 @@
     "adapter"
   ],
   "engines": {
-    "node": ">=24.22.1"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "author": "Delmare Digital",
   "repository": {

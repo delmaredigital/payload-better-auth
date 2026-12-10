@@ -22,9 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Payload 4 requires Node >=24.15; package.json `engines` floors at
-        # >=24.22.1, the first 24.x with the October 2026 security fixes. The
-        # publish job builds with 24 as well.
+        # Payload 4 (beta.9+) requires Node ^24.22.3 || >=26.13.1, and package.json
+        # `engines` matches it. '24' resolves to the latest 24.x. The publish job
+        # builds with 24 as well.
         node: ['24']
 
     steps:
