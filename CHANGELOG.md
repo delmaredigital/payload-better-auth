@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-10
+
 ### Fixed
 
 - Hosts can use `adapterConfig.beforeScopedMutation` to acquire their locks before a transaction-scoped Postgres update or delete locks its target row. This also covers the Local API fallback for `consumeOne`. The callback and the collection lifecycle share one Payload request.
