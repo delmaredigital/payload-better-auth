@@ -18,6 +18,7 @@ import { type PayloadTransaction, withPayloadTransaction } from './transaction.j
 import { createPostgresAtomic, lockPostgresRow, type AtomicWrites } from './atomic-postgres.js'
 import type {
   BasePayload,
+  PayloadRequest,
   Where as PayloadWhere,
   CollectionSlug,
 } from 'payload'
@@ -94,6 +95,8 @@ export function resolveIdType(dbType: DbType, options: BetterAuthOptions, explic
   return 'number'
 }
 
+type ScopedMutationOperation = 'update' | 'delete' | 'consumeOne'
+
 export type PayloadAdapterConfig = {
   /**
    * The Payload instance or a function that returns it.
@@ -125,6 +128,19 @@ export type PayloadAdapterConfig = {
      * supported (default: true). Set false to commit each operation separately.
      */
     transaction?: boolean
+
+    /**
+     * Called before the adapter locks a target row for a transaction-scoped
+     * Postgres Local API mutation. Throw to abort the transaction. Direct ID
+     * updates/deletes can name a missing row. Local consumeOne has already
+     * selected a candidate. Single-statement SQL operations skip this hook.
+     */
+    beforeScopedMutation?: (args: {
+      operation: ScopedMutationOperation
+      collection: CollectionSlug
+      id: string | number
+      req: PayloadRequest
+    }) => void | Promise<void>
 
     /**
      * Database type. Auto-detected from Payload's database adapter if not set.
@@ -387,15 +403,30 @@ export function payloadAdapter({
           })
         }
 
+        async function lockMutationRow(
+          payload: BasePayload, collection: CollectionSlug, id: string | number,
+          operation: ScopedMutationOperation, req: LocalRequest,
+        ) {
+          if (adapterConfig.beforeScopedMutation) {
+            const { createLocalReq } = await import('payload')
+            const localReq = await createLocalReq({ req }, payload)
+            // Host locks can be memoized by request identity. A replacement
+            // would also lose the scope's guard against a rolled-back session.
+            if (localReq !== req) throw new Error('[payload-adapter] Payload replaced the scoped mutation request')
+            await adapterConfig.beforeScopedMutation({ operation, collection, id, req: localReq })
+          }
+          return lockPostgresRow(payload, collection, id, req.transactionID)
+        }
+
         // A by-ID miss inside Payload may roll back the enclosing transaction.
         // Lock on Postgres before entering the by-ID lifecycle. Other scoped
         // stores use the where lifecycle, which accepts an empty result.
         async function mutateByID<T>(
           payload: BasePayload, collection: CollectionSlug, id: string | number,
-          operation: (req?: LocalRequest) => Promise<T>,
+          method: 'update' | 'delete', operation: (req?: LocalRequest) => Promise<T>,
         ) {
           if (scope) return scope.local(async req => {
-            if (!await lockPostgresRow(payload, collection, id, req.transactionID)) return null
+            if (!await lockMutationRow(payload, collection, id, method, req)) return null
             return operation(req)
           })
           try {
@@ -832,7 +863,7 @@ export function payloadAdapter({
 
             const id = extractSingleId(where)
             if (id !== null && (!scope || payload.db.name === 'postgres')) {
-              const result = await mutateByID(payload, collection, id, req => payload.update({
+              const result = await mutateByID(payload, collection, id, 'update', req => payload.update({
                 req, collection, id, data: data as Record<string, unknown>, depth: 0, overrideAccess: true,
               }))
               if (!result) return null
@@ -898,7 +929,7 @@ export function payloadAdapter({
 
             const id = extractSingleId(where)
             if (id !== null && (!scope || payload.db.name === 'postgres')) {
-              await mutateByID(payload, collection, id, req => payload.delete({ req, collection, id, overrideAccess: true }))
+              await mutateByID(payload, collection, id, 'delete', req => payload.delete({ req, collection, id, overrideAccess: true }))
               return
             }
 
@@ -960,7 +991,7 @@ export function payloadAdapter({
                 await payload.delete({ collection, id, overrideAccess: true })
                 return doc
               }
-              if (postgres && !await lockPostgresRow(payload, collection, id, req.transactionID)) return null
+              if (postgres && !await lockMutationRow(payload, collection, id, 'consumeOne', req)) return null
               if (postgres && singleID === null) {
                 // The credential may have changed while waiting for the lock.
                 const result = await payload.find({

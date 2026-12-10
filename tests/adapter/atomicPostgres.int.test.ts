@@ -9,7 +9,7 @@ import { sql } from 'drizzle-orm'
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { oauthProvider } from '@better-auth/oauth-provider'
 import { betterAuth, getCurrentAdapter, type BetterAuthOptions } from 'better-auth'
-import { buildConfig, getPayload, type BasePayload } from 'payload'
+import { buildConfig, getPayload, type BasePayload, type PayloadRequest } from 'payload'
 import { jwt, organization, twoFactor } from 'better-auth/plugins'
 import { symmetricEncrypt } from 'better-auth/crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -27,6 +27,7 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
   let userId: string
   const failingOrgSlugs = { same: randomUUID(), copied: randomUUID() }
   const nestedFailure = vi.fn()
+  const memberLifecycle = vi.fn<(req: PayloadRequest) => Promise<void>>()
   const removed = vi.fn()
   const changed = vi.fn()
   let auth: ReturnType<typeof createAuth>
@@ -75,6 +76,17 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
         betterAuthOptions: authOptions, skipCollections: [], firstUserAdmin: false,
         acknowledgeRoleGuardDisabled: true,
         customizeCollection: (model, collection) => {
+          if (model === 'member') return {
+            ...collection,
+            hooks: {
+              ...collection.hooks,
+              beforeDelete: [...(collection.hooks?.beforeDelete ?? []), ({ req }) => memberLifecycle(req)],
+              beforeChange: [...(collection.hooks?.beforeChange ?? []), async ({ data, operation, req }) => {
+                if (operation === 'update') await memberLifecycle(req)
+                return data
+              }],
+            },
+          }
           if (model !== 'organization') return collection
           return {
             ...collection,
@@ -114,7 +126,10 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
     userId = user.id
   }, 120_000)
 
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    memberLifecycle.mockReset()
+    vi.restoreAllMocks()
+  })
   afterAll(async () => {
     if (!payload) return
     const pool = payload.db.pool
@@ -132,6 +147,7 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
     { mode: 'disabled', transaction: false, expectedMembers: 1 },
   ])('restores a failed invitation to pending with $expectedMembers members ($mode transactions)', async ({ transaction, expectedMembers }) => {
     const email = `${randomUUID()}@example.test`
+    let failSessionUpdate = true
     const failure = new Error('failed to set active organization')
     const org = await adapter.create<{ id: string }>({ model: 'organization', data: {
       name: 'Test organization', slug: randomUUID(), createdAt: new Date(),
@@ -140,7 +156,7 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
       ...authOptions,
       database: payloadAdapter({ payloadClient: payload!, adapterConfig: { transaction } }),
       databaseHooks: { session: { update: { before: async (data) => {
-        if ('activeOrganizationId' in data && data.activeOrganizationId === org.id) throw failure
+        if (failSessionUpdate && 'activeOrganizationId' in data && data.activeOrganizationId === org.id) throw failure
       } } } },
     })
     const signup = await inviteAuth.api.signUpEmail({
@@ -158,6 +174,123 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
     expect(await adapter.count({ model: 'member', where: [
       { field: 'organizationId', value: org.id }, { field: 'userId', value: invitee },
     ] })).toBe(expectedMembers)
+
+    if (transaction !== false) {
+      failSessionUpdate = false
+      await inviteAuth.api.acceptInvitation({ headers, body: { invitationId: invitation.id } })
+      expect(await adapter.findOne({ model: 'invitation', where: [{ field: 'id', value: invitation.id }] })).toMatchObject({ status: 'accepted' })
+      expect(await adapter.count({ model: 'member', where: [
+        { field: 'organizationId', value: org.id }, { field: 'userId', value: invitee },
+      ] })).toBe(1)
+    }
+  })
+
+  type Prepare = NonNullable<NonNullable<PayloadAdapterConfig['adapterConfig']>['beforeScopedMutation']>
+  function withPreparation(beforeScopedMutation: Prepare) {
+    return betterAuth({
+      ...authOptions,
+      database: payloadAdapter({ payloadClient: payload!, adapterConfig: { beforeScopedMutation } }),
+    })
+  }
+
+  it.each(['delete', 'update', 'consumeOne'] as const)('prepares member %s before locking and passes the same request to its lifecycle', async method => {
+    let prepared: PayloadRequest | undefined
+    // A separate connection can take this lock only until the adapter locks the row.
+    const probe = (id: string | number) => payload!.db.pool.query(
+      `SELECT id FROM "${schemaName}".members WHERE id = $1 FOR UPDATE NOWAIT`, [id],
+    )
+    const memberAuth = withPreparation(async ({ operation, collection, id, req }) => {
+      if (collection !== 'members') return
+      expect(operation).toBe(method)
+      expect(String(id)).toBe(member.id)
+      expect(req.payload).toBe(payload)
+      expect(req.transactionID).toBeTruthy()
+      expect((await probe(id)).rowCount).toBe(1)
+      prepared = req
+    })
+    const signup = await memberAuth.api.signUpEmail({
+      body: { email: `${randomUUID()}@example.test`, name: 'Owner', password: 'integration-password-123' }, returnHeaders: true,
+    })
+    const headers = new Headers({ cookie: signup.headers.getSetCookie().map(cookie => cookie.split(';')[0]).join('; ') })
+    const org = await memberAuth.api.createOrganization({ headers, body: { name: 'Organization', slug: randomUUID() } })
+    const member = await adapter.create<{ id: string }>({ model: 'member', data: {
+      organizationId: org!.id, userId, role: 'member', createdAt: new Date(),
+    } })
+    memberLifecycle.mockImplementation(async req => {
+      expect(prepared).toBeDefined()
+      expect(req).toBe(prepared)
+      await expect(probe(member.id)).rejects.toMatchObject({ code: '55P03' })
+    })
+    const where = [{ field: 'id', value: member.id }]
+    const scopedAdapter = (await memberAuth.$context).adapter
+    if (method === 'delete') {
+      await memberAuth.api.removeMember({ headers, body: { organizationId: org!.id, memberIdOrEmail: member.id } })
+    } else if (method === 'update') {
+      await scopedAdapter.transaction(tx => tx.update({ model: 'member', where, update: { role: 'admin' } }))
+    } else {
+      await scopedAdapter.transaction(tx => tx.consumeOne({ model: 'member', where: [...where, { field: 'role', value: 'member' }] }))
+    }
+    expect(memberLifecycle).toHaveBeenCalledTimes(1)
+    const remaining = await adapter.findOne({ model: 'member', where })
+    if (method === 'update') expect(remaining).toMatchObject({ role: 'admin' })
+    else expect(remaining).toBeNull()
+  })
+
+  it('prepares direct ID misses, skips absent consume candidates and leaves the transaction usable', async () => {
+    const prepare = vi.fn<Prepare>()
+    const scoped = (await withPreparation(prepare).$context).adapter
+    const where = [{ field: 'id', value: idType === 'uuid' ? randomUUID() : '-1' }]
+    await scoped.transaction(async tx => {
+      expect(await tx.update({ model: 'member', where, update: { role: 'admin' } })).toBeNull()
+      await tx.delete({ model: 'member', where })
+      expect(await tx.consumeOne({ model: 'member', where })).toBeNull()
+      expect(await tx.count({ model: 'member', where })).toBe(0)
+    })
+    expect(prepare.mock.calls.map(([args]) => args.operation)).toEqual(['update', 'delete'])
+    expect(memberLifecycle).not.toHaveBeenCalled()
+  })
+
+  it('skips preparation for unscoped writes and single-statement SQL', async () => {
+    const prepare = vi.fn<Prepare>()
+    const scoped = (await withPreparation(prepare).$context).adapter
+    const counter = await createCounter()
+    const where = [{ field: 'id', value: counter.id }]
+    await scoped.update({ model: 'session', where, update: { count: 1 } })
+    expect(await scoped.transaction(tx => tx.consumeOne({ model: 'session', where }))).toMatchObject({ id: counter.id })
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  it('propagates a member lifecycle refusal after preparation and retains the row', async () => {
+    const org = await adapter.create<{ id: string }>({ model: 'organization', data: {
+      name: 'Protected', slug: randomUUID(), createdAt: new Date(),
+    } })
+    const member = await adapter.create<{ id: string }>({ model: 'member', data: {
+      organizationId: org.id, userId, role: 'owner', createdAt: new Date(),
+    } })
+    const failure = new Error('Only owner')
+    memberLifecycle.mockRejectedValueOnce(failure)
+    const prepare = vi.fn<Prepare>()
+    const scoped = (await withPreparation(prepare).$context).adapter
+    const where = [{ field: 'id', value: member.id }]
+    await expect(scoped.transaction(tx => tx.delete({ model: 'member', where }))).rejects.toBe(failure)
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(await adapter.findOne({ model: 'member', where })).toMatchObject({ id: member.id })
+  })
+
+  it('rolls back earlier writes and skips the delete when preparation fails, even if caught', async () => {
+    const failure = new Error('host lock failed')
+    const scoped = (await withPreparation(async () => { throw failure }).$context).adapter
+    const counter = await createCounter()
+    const where = [{ field: 'id', value: counter.id }]
+    const token = randomUUID()
+    const remove = vi.spyOn(payload!, 'delete')
+    await expect(scoped.transaction(async tx => {
+      await tx.create({ model: 'session', data: { userId, token, expiresAt } })
+      await expect(tx.delete({ model: 'session', where })).rejects.toBe(failure)
+    })).rejects.toBe(failure)
+    expect(remove).not.toHaveBeenCalled()
+    expect(await adapter.count({ model: 'session', where })).toBe(1)
+    expect(await adapter.count({ model: 'session', where: [{ field: 'token', value: token }] })).toBe(0)
   })
 
   it('increments and consumes rows created inside the sign-up transaction', async () => {
