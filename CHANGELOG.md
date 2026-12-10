@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-10
+
 ### BREAKING
 
 - Upgrade `payload` and the `@payloadcms/*` packages you use, including your database adapter, to matching 3.95.0 or later 3.x versions before installing 0.15.0. Earlier SQL adapters can report success when Postgres rejects a commit. On 3.95.0 the error reaches Better Auth, which can skip follow-up actions for the discarded writes.
