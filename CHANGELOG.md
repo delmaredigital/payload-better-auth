@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### BREAKING
+
+- Upgrade `payload` and the `@payloadcms/*` packages you use, including your database adapter, to matching 3.95.0 or later 3.x versions before installing 0.15.0. Earlier SQL adapters can report success when Postgres rejects a commit. On 3.95.0 the error reaches Better Auth, which can skip follow-up actions for the discarded writes.
+- Match the requirements of Payload 3.95.0. Use Next.js `>=16.4.5 <17`, React and React DOM `~19.2.9 || ^19.3.1`, and Node `^22.23.5 || ^24.22.3 || >=26.13.1`. After upgrading Payload, review any migrations it generates. The transaction feature adds no database tables or columns.
+
+### Fixed
+
+- Better Auth multi-step writes (`runWithTransaction`) now use a real Payload database transaction by default. If accepting an organization invitation fails while activating the organization, the member insert rolls back and Better Auth restores the invitation to pending. Databases without transaction support keep per-operation writes. Set `adapterConfig.transaction: false` to opt out.
+
 ## [0.14.4] - 2026-12-09
 
 ### Fixed

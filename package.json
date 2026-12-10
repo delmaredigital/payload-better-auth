@@ -104,18 +104,22 @@
   "peerDependencies": {
     "@better-auth/api-key": ">=1.7.7 <2",
     "@better-auth/passkey": ">=1.7.7 <2",
-    "@payloadcms/next": ">=3.90.0 <4",
-    "@payloadcms/ui": ">=3.90.0 <4",
+    "@payloadcms/db-postgres": ">=3.95.0 <4",
+    "@payloadcms/next": ">=3.95.0 <4",
+    "@payloadcms/ui": ">=3.95.0 <4",
     "better-auth": ">=1.7.7 <2",
-    "next": ">=16.4.1 <17",
-    "payload": ">=3.90.0 <4",
-    "react": ">=19.2.1 <20"
+    "next": ">=16.4.5 <17",
+    "payload": ">=3.95.0 <4",
+    "react": "~19.2.9 || ^19.3.1"
   },
   "peerDependenciesMeta": {
     "@better-auth/api-key": {
       "optional": true
     },
     "@better-auth/passkey": {
+      "optional": true
+    },
+    "@payloadcms/db-postgres": {
       "optional": true
     }
   },
@@ -157,7 +161,7 @@
     "adapter"
   ],
   "engines": {
-    "node": ">=22.23.4"
+    "node": "^22.23.5 || ^24.22.3 || >=26.13.1"
   },
   "author": "Delmare Digital",
   "repository": {

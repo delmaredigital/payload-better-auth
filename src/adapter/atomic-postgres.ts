@@ -1,3 +1,5 @@
+import { postgresTransaction } from './transaction.js'
+import type { PostgresAdapter as PayloadPostgresAdapter } from '@payloadcms/db-postgres'
 import type { BasePayload, CollectionSlug } from 'payload'
 import { sql, and, or, eq, ne, lt, lte, gt, gte, inArray, isNull, isNotNull, getTableColumns, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn, PgDatabase, PgQueryResultHKT, PgTable } from 'drizzle-orm/pg-core'
@@ -58,6 +60,21 @@ export function payloadTableName(slug: string): string {
       `${previous} ${uppers.toLowerCase().split('').join(' ')}`).toLowerCase()
   } else name = slug.toLowerCase()
   return unseparate(name).trim().replace(/\s/g, '_')
+}
+
+/** Keep a Local API by-ID mutation on the row it actually acquired. */
+export async function lockPostgresRow(payload: BasePayload, collection: CollectionSlug, id: string | number, transactionID: string | number) {
+  const db = payload.db as unknown as PayloadPostgresAdapter
+  const connection = postgresTransaction(payload.db, transactionID)
+  const config = payload.collections?.[collection]?.config
+  const name = db.tableNameMap?.get(payloadTableName(collection)) ?? (typeof config?.dbName === 'string' ? config.dbName : undefined)
+  const table = name && db.tables?.[name]
+  if (!table || !table.id) throw new Error(`[payload-adapter] Cannot lock a row in '${collection}': table is unavailable`)
+  const key = normalizeID(id, table.id, 'id', {})
+  if (key === invalidID) return false
+  const visible = config?.trash ? isNull(table.deletedAt) : undefined
+  const rows = await connection.select({ id: table.id }).from(table).where(and(eq(table.id, key), visible)).for('update')
+  return rows.length > 0
 }
 
 /** One policy decision per collection and Payload instance, shared by both writes. */
@@ -136,7 +153,7 @@ export const postgresAtomic = createPostgresAtomic()
  * statement returns a Payload-shaped document or null, never a pre-read.
  */
 async function executePostgresAtomic({
-  payload, collection, where, increment, set, consume = false,
+  payload, collection, where, increment, set, consume = false, transactionID,
 }: {
   payload: BasePayload
   collection: CollectionSlug
@@ -144,10 +161,18 @@ async function executePostgresAtomic({
   increment?: Record<string, number>
   set?: Record<string, unknown>
   consume?: boolean
+  transactionID?: string | number
 }, fallback: (reason: string) => undefined): Promise<Record<string, unknown> | null | undefined> {
-  const { name, tables, tableNameMap, drizzle } = (payload.db ?? {}) as unknown as PostgresAdapter
+  const { name, tables, tableNameMap, drizzle: pool } = (payload.db ?? {}) as unknown as PostgresAdapter
   if (name !== 'postgres') return undefined
-  if (!drizzle) return fallback('Postgres connection is unavailable')
+  // The public PostgresAdapter types its open sessions by transaction ID. A
+  // missing session may already have rolled back. Never use the pool in its place.
+  const drizzle = transactionID === undefined
+    ? pool
+    : postgresTransaction(payload.db, transactionID)
+  if (!drizzle) {
+    return fallback('Postgres connection is unavailable')
+  }
   const config = payload.collections?.[collection]?.config
   if (!config) return fallback('collection config is unavailable')
   const defaultName = payloadTableName(config.slug)

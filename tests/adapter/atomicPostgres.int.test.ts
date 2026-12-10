@@ -5,11 +5,12 @@
  * push, and Better Auth's initialized adapter. No database calls are mocked.
  */
 import { randomUUID } from 'node:crypto'
+import { sql } from 'drizzle-orm'
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { oauthProvider } from '@better-auth/oauth-provider'
-import { betterAuth, type BetterAuthOptions } from 'better-auth'
+import { betterAuth, getCurrentAdapter, type BetterAuthOptions } from 'better-auth'
 import { buildConfig, getPayload, type BasePayload } from 'payload'
-import { jwt, twoFactor } from 'better-auth/plugins'
+import { jwt, organization, twoFactor } from 'better-auth/plugins'
 import { symmetricEncrypt } from 'better-auth/crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { betterAuthCollections } from '../../src/adapter/collections.js'
@@ -24,6 +25,10 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
   let adapter: Awaited<ReturnType<typeof initAdapter>>
   let local: Awaited<ReturnType<typeof initAdapter>>
   let userId: string
+  const failingOrgSlugs = { same: randomUUID(), copied: randomUUID() }
+  const nestedFailure = vi.fn()
+  const removed = vi.fn()
+  const changed = vi.fn()
   let auth: ReturnType<typeof createAuth>
   const expiresAt = new Date('2099-01-01T00:00:00.000Z')
   const authOptions = {
@@ -33,7 +38,7 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
     emailAndPassword: { enabled: true },
     rateLimit: { enabled: false },
     session: { additionalFields: { count: { type: 'number', defaultValue: 0 } } },
-    plugins: [jwt(), oauthProvider({ loginPage: '/login', consentPage: '/consent' }), twoFactor({
+    plugins: [organization(), jwt(), oauthProvider({ loginPage: '/login', consentPage: '/consent' }), twoFactor({
       accountLockout: { enabled: true, maxFailedAttempts: 10, durationSeconds: 900 },
     })],
   } satisfies BetterAuthOptions
@@ -69,6 +74,30 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
       plugins: [betterAuthCollections({
         betterAuthOptions: authOptions, skipCollections: [], firstUserAdmin: false,
         acknowledgeRoleGuardDisabled: true,
+        customizeCollection: (model, collection) => {
+          if (model !== 'organization') return collection
+          return {
+            ...collection,
+            hooks: {
+              ...collection.hooks,
+              beforeChange: [
+                ...(collection.hooks?.beforeChange ?? []),
+                async ({ data, req }) => {
+                  if (data.slug === failingOrgSlugs.same || data.slug === failingOrgSlugs.copied) {
+                    const missing = idType === 'uuid' ? randomUUID() : -1
+                    await req.payload.update({
+                      collection: 'users', id: missing, data: { name: 'absent' }, overrideAccess: true,
+                      req: data.slug === failingOrgSlugs.copied ? { ...req } : req,
+                    }).catch(error => nestedFailure(data.slug, error))
+                  }
+                  return data
+                },
+              ],
+              afterDelete: [...(collection.hooks?.afterDelete ?? []), ({ id }) => { removed(String(id)) }],
+              afterChange: [...(collection.hooks?.afterChange ?? []), ({ doc, operation }) => { changed(String(doc.id), operation) }],
+            },
+          }
+        },
       })],
     })
     payload = await getPayload({ config, key: schemaName, disableDBConnect: true })
@@ -97,6 +126,148 @@ describe.skipIf(!process.env.ATOMIC_PG_URL).each(['uuid', 'serial'] as const)('a
       await pool.end()
     }
   }, 30_000)
+
+  it.each([
+    { mode: 'default', transaction: undefined, expectedMembers: 0 },
+    { mode: 'disabled', transaction: false, expectedMembers: 1 },
+  ])('restores a failed invitation to pending with $expectedMembers members ($mode transactions)', async ({ transaction, expectedMembers }) => {
+    const email = `${randomUUID()}@example.test`
+    const failure = new Error('failed to set active organization')
+    const org = await adapter.create<{ id: string }>({ model: 'organization', data: {
+      name: 'Test organization', slug: randomUUID(), createdAt: new Date(),
+    } })
+    const inviteAuth = betterAuth({
+      ...authOptions,
+      database: payloadAdapter({ payloadClient: payload!, adapterConfig: { transaction } }),
+      databaseHooks: { session: { update: { before: async (data) => {
+        if ('activeOrganizationId' in data && data.activeOrganizationId === org.id) throw failure
+      } } } },
+    })
+    const signup = await inviteAuth.api.signUpEmail({
+      body: { email, name: 'Invitee', password: 'integration-password-123' }, returnHeaders: true,
+    })
+    const invitee = signup.response.user.id
+    await adapter.update({ model: 'user', where: [{ field: 'id', value: invitee }], update: { emailVerified: true } })
+    const headers = new Headers({ cookie: signup.headers.getSetCookie().map(cookie => cookie.split(';')[0]).join('; ') })
+    const invitation = await adapter.create<{ id: string }>({ model: 'invitation', data: {
+      organizationId: org.id, inviterId: userId, email, role: 'member', status: 'pending', expiresAt, createdAt: new Date(),
+    } })
+
+    await expect(inviteAuth.api.acceptInvitation({ headers, body: { invitationId: invitation.id } })).rejects.toThrow(failure.message)
+    expect(await adapter.findOne({ model: 'invitation', where: [{ field: 'id', value: invitation.id }] })).toMatchObject({ status: 'pending' })
+    expect(await adapter.count({ model: 'member', where: [
+      { field: 'organizationId', value: org.id }, { field: 'userId', value: invitee },
+    ] })).toBe(expectedMembers)
+  })
+
+  it('increments and consumes rows created inside the sign-up transaction', async () => {
+    let consumedID: string | undefined
+    const signupAuth = betterAuth({
+      ...authOptions,
+      database: payloadAdapter({ payloadClient: payload! }),
+      databaseHooks: { account: { create: { before: async (account, ctx) => {
+        const tx = await getCurrentAdapter(ctx!.context.adapter)
+        const row = await tx.create<{ id: string }>({ model: 'session', data: {
+          userId: account.userId, token: randomUUID(), expiresAt, count: 4,
+        } })
+        const where = [{ field: 'id', value: row.id }]
+        // A separate connection cannot see the newly inserted row.
+        expect(await adapter.findOne({ model: 'session', where })).toBeNull()
+        expect(await tx.incrementOne({ model: 'session', where, increment: { count: 1 } })).toMatchObject({ count: 5 })
+        expect(await tx.consumeOne({ model: 'session', where })).toMatchObject({ count: 5 })
+        consumedID = row.id
+      } } } },
+    })
+    await signupAuth.api.signUpEmail({ body: {
+      email: `${randomUUID()}@example.test`, password: 'integration-password-123', name: 'Transactional counter',
+    } })
+    expect(consumedID).toBeDefined()
+    expect(await adapter.findOne({ model: 'session', where: [{ field: 'id', value: consumedID! }] })).toBeNull()
+  }, 10_000)
+
+  it.each(['same', 'copied'] as const)('blocks the enclosing write after a nested rollback on the %s req', async request => {
+    const failingOrgSlug = failingOrgSlugs[request]
+    await expect(adapter.transaction(tx => tx.create({ model: 'organization', data: {
+      name: 'Rolled back', slug: failingOrgSlug, createdAt: new Date(),
+    } }))).rejects.toThrow('Payload rolled back the transaction')
+    expect(nestedFailure).toHaveBeenCalledWith(failingOrgSlug, expect.objectContaining({ status: 404 }))
+    expect(await adapter.count({ model: 'organization', where: [{ field: 'slug', value: failingOrgSlug }] })).toBe(0)
+  })
+
+  it.each(['update', 'delete', 'consumeOne', 'changed predicate'] as const)('returns a clean miss for %s after a competing write commits', async method => {
+    const model = 'organization'
+    const org = await adapter.create<{ id: string }>({ model, data: {
+      name: 'Contended', slug: randomUUID(), createdAt: new Date(),
+    } })
+    const where = [{ field: 'id', value: org.id }]
+    let contender: Promise<unknown> | undefined
+    try {
+      await adapter.transaction(async winner => {
+        await winner.update({ model, where, update: { name: 'Winner' } })
+        if (method !== 'changed predicate') {
+          expect(await winner.consumeOne({ model, where })).toMatchObject({ id: org.id, name: 'Winner' })
+        }
+        contender = local.transaction(async tx => {
+          // READ COMMITTED can see the old row while the winner holds the lock.
+          expect(await tx.findOne({ model, where })).toMatchObject({ name: 'Contended' })
+          let result
+          if (method === 'changed predicate') {
+            result = await tx.consumeOne({ model, where: [...where, { field: 'name', value: 'Contended' }] })
+          } else if (method === 'update') {
+            result = await tx.update({ model, where, update: { name: 'Loser' } })
+          } else {
+            result = await tx[method]({ model, where })
+          }
+          expect(await tx.count({ model, where })).toBe(method === 'changed predicate' ? 1 : 0)
+          return result
+        })
+        // Attach the handler now, also if the contender fails before blocking.
+        void contender.catch(() => {})
+        await vi.waitFor(async () => {
+          const { rows } = await payload!.db.pool.query(
+            'SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND position($1 in query) > 0 AND cardinality(pg_blocking_pids(pid)) > 0',
+            [schemaName],
+          )
+          expect(rows.length).toBeGreaterThan(0)
+        }, { timeout: 5000 })
+      })
+      expect(await contender).toBe(method === 'delete' ? undefined : null)
+      expect(removed.mock.calls.filter(([id]) => id === org.id)).toHaveLength(method === 'changed predicate' ? 0 : 1)
+      expect(changed.mock.calls.filter(([id, op]) => id === org.id && op === 'update')).toHaveLength(1)
+    } finally {
+      await contender?.catch(() => {})
+    }
+  }, 10_000)
+
+  it('rejects a failure raised by Postgres at commit and discards the earlier write', async () => {
+    const token = randomUUID()
+    const begin = vi.spyOn(payload!.db, 'beginTransaction')
+    let callbackFinished = false
+    await expect(adapter.transaction(async tx => {
+      await tx.create({ model: 'session', data: { userId, token, expiresAt } })
+      const id = await begin.mock.results[0].value
+      const db = payload!.db.sessions[id!].db
+      await db.execute(sql`CREATE TEMP TABLE pba_commit_check
+        (n integer UNIQUE DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP`)
+      // Both inserts succeed. Only the final COMMIT can raise the duplicate-key error.
+      await db.execute(sql`INSERT INTO pba_commit_check VALUES (1), (1)`)
+      callbackFinished = true
+    })).rejects.toMatchObject({ cause: { code: '23505' } })
+    expect(callbackFinished).toBe(true)
+    expect(await adapter.count({ model: 'session', where: [{ field: 'token', value: token }] })).toBe(0)
+  })
+
+  it('preserves guarded SQL under competing transactions', async () => {
+    const row = await createCounter()
+    const where = [{ field: 'id', value: row.id }]
+    await Promise.all(Array.from({ length: 8 }, () => adapter.transaction(tx =>
+      tx.incrementOne({ model: 'session', where, increment: { count: 1 } }),
+    )))
+    const consumed = await Promise.all(Array.from({ length: 8 }, () => adapter.transaction(tx =>
+      tx.consumeOne({ model: 'session', where }),
+    )))
+    expect(consumed.filter(Boolean)).toEqual([expect.objectContaining({ count: 8 })])
+  }, 10_000)
 
   it('accumulates 20 parallel increments exactly under default auto', async () => {
     const row = await createCounter()
