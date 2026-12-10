@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Brings 0.15.1's `adapterConfig.beforeScopedMutation` callback to Payload 4. Hosts can use the transaction-bound Payload request to acquire their locks before the adapter locks the target row.
+
 ## [0.40.0-next.6] - 2026-12-10
 
 ### BREAKING
