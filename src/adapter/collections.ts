@@ -264,8 +264,11 @@ function compareCreated(
  * - `afterChange` resolves a concurrent-first-signup race: if this user was
  *   bootstrap-assigned admin but other admins now exist, only the canonical
  *   first admin is kept and the rest are demoted. Only bootstrap-assigned
- *   admins (flagged via req.context) are ever demoted, so admins created
- *   deliberately by an existing admin are never touched.
+ *   admins (flagged per create via context and req.context) are ever demoted,
+ *   so admins created deliberately by an existing admin are never touched.
+ * - Nested Local API calls share the request's transaction. Failures inside
+ *   a transaction propagate because Payload rolls it back; without a
+ *   transaction, failures warn and continue with the resolved role.
  */
 export function createFirstUserAdminHooks(
   options: FirstUserAdminOptions,
@@ -282,21 +285,27 @@ export function createFirstUserAdminHooks(
       return data
     }
 
+    if (context) delete context[FIRST_ADMIN_MARKER]
+    if (req.context) delete req.context[FIRST_ADMIN_MARKER]
+
     // Honor an incoming role only for an authenticated admin; otherwise force
     // the default. Applied in both the success and error branches (fail closed).
     const byAdmin = hasAnyRole(req?.user, [adminRole], roleField)
     const resolvedRole = byAdmin ? (data[roleField] ?? defaultRole) : defaultRole
+    const inTransaction = Boolean(req.transactionID)
 
     try {
       const { totalDocs } = await req.payload.count({
         collection: usersSlug,
         overrideAccess: true,
+        req,
       })
 
       if (totalDocs === 0) {
         // Bootstrap the first user as admin; mark so afterChange can resolve
         // a concurrent-signup race to a single admin.
         if (context) context[FIRST_ADMIN_MARKER] = true
+        if (req.context) req.context[FIRST_ADMIN_MARKER] = true
         return {
           ...data,
           [roleField]: adminRole,
@@ -308,7 +317,8 @@ export function createFirstUserAdminHooks(
         [roleField]: resolvedRole,
       }
     } catch (error) {
-      // On error, don't block user creation - but never honor a client role.
+      if (inTransaction) throw error
+      // Without a transaction, continue with the same authoritative role.
       console.warn('[betterAuthCollections] Failed to check user count:', error)
       return {
         ...data,
@@ -319,7 +329,12 @@ export function createFirstUserAdminHooks(
 
   const after: CollectionAfterChangeHook = async ({ doc, operation, req, context }) => {
     if (operation !== 'create') return doc
-    if (!context?.[FIRST_ADMIN_MARKER]) return doc
+    const wasBootstrap = context?.[FIRST_ADMIN_MARKER] || req.context?.[FIRST_ADMIN_MARKER]
+    if (context) delete context[FIRST_ADMIN_MARKER]
+    if (req.context) delete req.context[FIRST_ADMIN_MARKER]
+    if (!wasBootstrap || !hasAnyRole(doc, [adminRole], roleField)) return doc
+
+    const inTransaction = Boolean(req.transactionID)
 
     try {
       const admins = await req.payload.find({
@@ -328,6 +343,7 @@ export function createFirstUserAdminHooks(
         limit: 100,
         depth: 0,
         overrideAccess: true,
+        req,
       })
       if (admins.docs.length <= 1) return doc
 
@@ -342,9 +358,11 @@ export function createFirstUserAdminHooks(
         id: doc.id as string | number,
         data: { [roleField]: defaultRole },
         overrideAccess: true,
+        req,
       })
       return { ...doc, [roleField]: defaultRole }
     } catch (error) {
+      if (inTransaction) throw error
       console.warn(
         '[betterAuthCollections] first-user-admin race resolution failed:',
         error
