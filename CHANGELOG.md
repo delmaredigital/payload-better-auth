@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- First-user-admin hooks now run their count/find/update inside the request's transaction, so on an empty database only the first user created in a multi-user transaction is bootstrapped as admin. On transactional adapters (Postgres, or Mongo with transactions), a failure of the first-user count/find/update now fails the sign-up instead of continuing: Payload has already rolled the transaction back, so continuing would return a user that was never saved. Without a transaction, failures still warn and continue. The bootstrap marker survives Local API context replacement and is scoped to each create, preserving race convergence without demoting deliberately created admins on a reused request. Patch-level fix; no consumer migration is required.
+
 ## [0.14.3] - 2026-11-30
 
 ### Security
