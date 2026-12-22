@@ -1,0 +1,8 @@
+version: 2
+
+updates:
+  # Keeps the pinned actions current.
+  - package-ecosystem: github-actions
+    directory: '/'
+    schedule:
+      interval: monthly
