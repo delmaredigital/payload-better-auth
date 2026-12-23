@@ -7,7 +7,6 @@
  * user as the database has them now: a session cookie can hold an older copy.
  */
 import type { BasePayload, CollectionSlug } from 'payload'
-import { createAuthMiddleware } from 'better-auth/api'
 import { getAuthTables } from 'better-auth/db'
 
 type Options = Parameters<typeof getAuthTables>[0]
@@ -61,32 +60,16 @@ export function usersSlug(payload: BasePayload): CollectionSlug {
   return (users?.slug ?? admin?.user ?? 'users') as CollectionSlug
 }
 
-type AuthContext = {
-  authCookies: { sessionData: { name: string } }
-  options: Options & { plugins?: unknown[] }
-}
-
 /**
- * With Better Auth's `cookieCache`, its endpoints believe the copy of the session in the
- * browser's cookie, though a ban has deleted the session. Turn that off for each request
- * to Better Auth that brings such a copy: it reads the session once from the database
- * instead. Only asking for the session still uses the copy, as the cache is there for that.
- *
- * It is a hook, as every request to Better Auth passes those, on whichever route the site
- * serves it, and calls to `auth.api` too.
+ * With Better Auth's `cookieCache`, a session that a ban has ended lives on in the browser's
+ * cookie until the cache runs out. Better Auth itself asks the database before it changes a
+ * password or email address, makes a key, or acts for an admin. These it doesn't, though
+ * they make or change what someone signs in with.
  */
-export function readSessionsOfBannable(auth: unknown): void {
-  const { $context } = (auth ?? {}) as { $context?: Promise<AuthContext> }
-  // A context that can't be made fails the first request that needs it, with its own message.
-  void $context?.then(({ authCookies, options }) => {
-    if (!options.session?.cookieCache?.enabled || !banFields({ options })) return
-    const hook = {
-      matcher: ({ headers, path }: { headers?: Headers; path?: string }) =>
-        path !== '/get-session' && Boolean(headers?.get('cookie')?.includes(authCookies.sessionData.name)),
-      handler: createAuthMiddleware(async () => ({
-        context: { context: { options: { session: { cookieCache: { enabled: false } } } } },
-      })),
-    }
-    options.plugins = [...(options.plugins ?? []), { id: 'payload-better-auth', hooks: { before: [hook] } }]
-  }, () => {})
+const TRUSTS_THE_COOKIE = /^\/(admin\/oauth2\/.+|oauth2\/((create|update|delete)-client|client\/rotate-secret)|passkey\/(delete|update)-passkey|token)$/
+
+/** Must this request to Better Auth have a session in the database, on a site that can ban people? */
+export function needsCurrentSession(auth: unknown, path: string): boolean {
+  const { options } = (auth ?? {}) as { options?: Options }
+  return Boolean(options?.session?.cookieCache?.enabled && banFields(auth)) && TRUSTS_THE_COOKIE.test(path)
 }

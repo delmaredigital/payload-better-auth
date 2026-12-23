@@ -3,10 +3,11 @@
  * sessions only when it does the banning.
  */
 import { admin as adminPlugin, bearer } from 'better-auth/plugins'
+import { oauthPlugins } from './oauthApp.js'
 import type { CollectionBeforeChangeHook } from 'payload'
 import { afterAll, describe, expect, it } from 'vitest'
 import { getServerSession, getServerUser, isAdmin, isAdminOrSelf } from '../../src/index.js'
-import { startSite, type Browser, type IDType } from './site.js'
+import { PASSWORD, startSite, type Browser, type IDType } from './site.js'
 
 type Site = Awaited<ReturnType<typeof startSite>>
 type User = { id: string; email: string }
@@ -71,7 +72,7 @@ describe.each(['serial', 'uuid'] as IDType[])('a ban with %s ids', (idType) => {
 describe('a ban', () => {
   it('counts at once, though the cookie holds an older copy of the user', async () => {
     const { site, admin, person } = await start('serial', {
-      plugins: [adminPlugin(), bearer()], session: { cookieCache: { enabled: true, maxAge: 300 } },
+      plugins: [adminPlugin(), bearer(), ...oauthPlugins()], session: { cookieCache: { enabled: true, maxAge: 300 } },
     })
     const { browser, user } = await person()
     const other = await person()
@@ -82,16 +83,18 @@ describe('a ban', () => {
     const cookie = browser.cookie
 
     const requests: Array<[string, object?]> = [
-      ['/auth/update-user', { name: 'Still here' }],
       ['/auth/api-key/create', { name: 'key' }],
       ['/auth/api-key/list'],
-      ['/auth/list-accounts'],
+      ['/auth/api-key/delete', { keyId: '1' }],
+      ['/auth/change-password', { currentPassword: PASSWORD, newPassword: 'another long password' }],
+      ['/auth/passkey/delete-passkey', { id: '1' }],
+      ['/auth/oauth2/create-client', { redirect_uris: ['https://app.example/callback'] }],
+      ['/auth/admin/oauth2/resources'],
+      ['/auth/token'],
       ['/auth/admin/list-users?limit=5'],
       ['/auth/admin/set-role', { userId: String(other.user.id), role: 'admin' }],
     ]
-    // The cache itself keeps working for someone who isn't banned.
-    expect((await browser.fetch('/auth/update-user', { body: { name: 'Before' } })).status).toBe(200)
-    expect((await browser.fetch('/auth/get-session')).json.user.name).toBe('Before')
+    for (const [path, body] of requests) expect((await site.browser().fetch(path, { ...(body && { body }), headers: { cookie } })).status, path).not.toBe(401)
 
     await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { banned: true } })
     const token = decodeURIComponent(/session_token=([^;]+)/.exec(cookie)![1])
@@ -101,8 +104,6 @@ describe('a ban', () => {
         expect(status, path).toBe(401)
       }
     }
-    // The site's own server code, with the headers of the request.
-    await expect(site.payload.betterAuth.api.updateUser({ headers: new Headers({ cookie }), body: { name: 'Still here' } })).rejects.toThrow()
     const old = { cookie, fetch: (path: string) => site.browser().fetch(path, { headers: { cookie } }) }
     expect(await signedIn(site, old)).toEqual(nowhere)
     expect(await signedIn(site, admin)).toEqual(everywhere)

@@ -25,7 +25,7 @@ import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
-import { isAnyBanned, isBanned, peopleBehind, readSessionsOfBannable } from '../utils/ban.js'
+import { isAnyBanned, isBanned, needsCurrentSession, peopleBehind } from '../utils/ban.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -535,6 +535,19 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         )
       }
 
+      if (
+        needsCurrentSession(auth, authPath) &&
+        !(await (auth.api as unknown as AuthApi).getSession({
+          headers: req.headers,
+          query: { disableCookieCache: true, disableRefresh: true },
+        }))
+      ) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized' }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
       // Guard API key mutation and list endpoints — require admin role
       const isApiKeyMutation =
         req.method === 'POST' &&
@@ -997,7 +1010,6 @@ export function createBetterAuthPlugin(
         // Not awaited: a rule that hangs must not keep the site from starting.
         void warnAboutOpenRules(payload, auth).catch(() => {})
         leaveRecordsToUser(payload, auth)
-        readSessionsOfBannable(auth)
         authInstance = auth // retained only as an HMR/back-compat reference
 
         // Warn if nextCookies() plugin is detected — it's incompatible with Payload CMS.
