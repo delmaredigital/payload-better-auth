@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.40.0] - Unreleased
 
-This list compares with 0.15.1. If you come from 0.15.2, you already have most of the security fixes: new for you are `requirePermission()` looking at the owner of a key (step 4 below), fields with `input: false`, and the `access` option of `betterAuthCollections()`.
+This list compares with 0.15.1. If you come from 0.15.2, you already have most of the security fixes: new for you are `requirePermission()` looking at the owner of a key (step 4 below), and fields with `input: false`.
 
 ### BREAKING, SECURITY: OAuth access tokens and API keys no longer count as the user they belong to
 
@@ -89,6 +89,7 @@ Security fixes. The database schema and the versions you need of Payload, Better
 - **Sites with `enableSessionForAPIKeys`.** An admin's API key could do the same, whatever permissions it had.
 - **Sites with Better Auth's `admin()` plugin.** API keys and OAuth tokens of a banned person kept working. When `banned` was set through Payload, such as in the admin panel, the person even stayed signed in.
 - **Sites with the API keys page in the admin panel.** Anyone who opened its address saw the names of your collections, signed out or not. `TwoFactorView` and `PasskeysView` had the same problem on sites that add them as admin views.
+- **Sites that pass `access` to `betterAuthCollections()` without naming every operation.** One they left out was open to every signed-in user, on every collection the plugin generates. With `create` left out, anyone could make a session for someone else, an admin included.
 - **Sites where people delete their accounts.** Their API keys, passkeys and other records stayed behind, and someone with two-factor sign-in could not be deleted at all.
 - **New sites on Postgres.** When several people signed up at the same moment on an empty database, each of them could become an admin.
 
@@ -97,7 +98,7 @@ Security fixes. The database schema and the versions you need of Payload, Better
 1. **Give your users collection all its rules.** Copy them from the [quick start](https://plugins.delmaredigital.com/docs/better-auth/quick-start#step-2-users-collection), then check who has the admin role. The plugin warns at every start when an ordinary user could change their role, or change, delete or add other users.
 2. **Look for `req.user.role === 'admin'` in your access rules.** Earlier versions of the README and the quick start showed this check. It is still true for an admin's token or key. Use `isAdmin()`, or add `&& isSessionUser(req.user)`. The plugin warns at every start when the rules of your collections with accounts let tokens or keys through. It can't check your other collections.
 3. If you are an OAuth provider or use `enableSessionForAPIKeys`, look for users, roles and email addresses that apps or keys may have changed.
-4. If you set `access` in `betterAuthCollections()`, name all of `read`, `create`, `update` and `delete` there. One you leave out is open to every signed-in user, which lets them add or change sessions and accounts.
+4. If you pass `access` to `betterAuthCollections()` and relied on signed-in users being able to do something you didn't name there, write that rule now, such as `read: isAuthenticated()`. If you left out `create` or `update`, look for sessions and accounts that you don't expect.
 
 ### What changes
 
@@ -124,6 +125,7 @@ Security fixes. The database schema and the versions you need of Payload, Better
 
 **For everyone:**
 
+- An operation you leave out of the `access` option of `betterAuthCollections()` is for signed-in admins. You notice this only if you pass `access` and relied on the open default.
 - The API keys page is only for people with access to the admin panel. The two-factor and passkey views refuse signed-out visitors, and show people without access to the admin panel only their own settings.
 - On an empty Postgres database, only one of several people who sign up at the same moment becomes an admin.
 
