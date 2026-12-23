@@ -97,7 +97,10 @@ export {
   hasRoleField,
   requireAllRoles,
 } from './utils/access.js'
+export { isSessionUser } from './utils/credential.js'
 export type {
+  TokenOptIn,
+  RoleAccessOptions,
   RoleCheckConfig,
   SelfAccessConfig,
   FieldUpdateConfig,

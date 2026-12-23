@@ -92,7 +92,7 @@ describe('api-key endpoint guard — session reads are refresh-free', () => {
     expect(handler).toHaveBeenCalledTimes(1)
     expect(getSession).toHaveBeenCalledTimes(1)
     expect(getSession).toHaveBeenCalledWith(
-      expect.objectContaining({ query: { disableRefresh: true } })
+      expect.objectContaining({ query: { disableCookieCache: true, disableRefresh: true } })
     )
   })
 

@@ -37,6 +37,10 @@ export type FirstUserAdminOptions = {
  * Creates Better Auth databaseHooks configuration that makes the first
  * registered user an admin.
  *
+ * Prefer `betterAuthCollections()`, which does this by default and makes sure that only
+ * one of several people signing up at the same moment becomes the admin. These hooks on
+ * their own count the users first, so two simultaneous first sign-ups can both win.
+ *
  * @example Basic usage
  * ```ts
  * import { betterAuth } from 'better-auth'

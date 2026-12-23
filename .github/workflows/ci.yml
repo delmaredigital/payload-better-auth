@@ -52,11 +52,12 @@ jobs:
       - name: Build
         run: pnpm build
 
-  atomic-postgres:
-    name: Atomic writes (Postgres 17, UUID and serial IDs)
+  postgres:
+    name: Postgres 17, UUID and serial IDs
     runs-on: ubuntu-latest
     env:
       ATOMIC_PG_URL: postgres://postgres:postgres@localhost:5432/atomic_test
+      POSTGRES_URL: postgres://postgres:postgres@localhost:5432
       PAYLOAD_FORCE_DRIZZLE_PUSH: 'true'
     services:
       postgres:
@@ -77,8 +78,8 @@ jobs:
 
       - name: Require the Postgres connection URL
         run: |
-          if [ -z "${ATOMIC_PG_URL:-}" ]; then
-            echo 'ATOMIC_PG_URL must be set; refusing to skip the integration suite.' >&2
+          if [ -z "${ATOMIC_PG_URL:-}" ] || [ -z "${POSTGRES_URL:-}" ]; then
+            echo 'ATOMIC_PG_URL and POSTGRES_URL must be set; refusing to skip the integration suite.' >&2
             exit 1
           fi
 
@@ -94,17 +95,17 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Test atomic writes against real Postgres
+      - name: Test against real Postgres
         run: |
-          pnpm vitest run tests/adapter/atomicPostgres.int.test.ts --reporter=json --outputFile="$RUNNER_TEMP/atomic-postgres-results.json"
+          pnpm vitest run tests/adapter/atomicPostgres.int.test.ts tests/payload --reporter=json --outputFile="$RUNNER_TEMP/atomic-postgres-results.json"
           node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs'
           const report = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/atomic-postgres-results.json`, 'utf8'))
           const tests = report.testResults.flatMap(suite => suite.assertionResults)
-          if (report.success !== true || report.numPassedTests < 16 || report.numFailedTests !== 0 ||
-              report.numPendingTests !== 0 || report.numTodoTests !== 0 || tests.length < 16 ||
+          if (report.success !== true || report.numPassedTests < 281 || report.numFailedTests !== 0 ||
+              report.numPendingTests !== 0 || report.numTodoTests !== 0 || tests.length < 281 ||
               tests.some(test => test.status !== 'passed')) {
-            throw new Error('Postgres integration suite must pass at least 16 tests with zero skipped, todo, pending or failed tests')
+            throw new Error('Postgres integration suite must pass at least 281 tests with zero skipped, todo, pending or failed tests')
           }
           console.log(`Verified ${report.numPassedTests} passing Postgres integration tests with zero skipped tests.`)
           NODE

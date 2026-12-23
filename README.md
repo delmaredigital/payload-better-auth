@@ -12,6 +12,8 @@ Better Auth adapter and plugins for Payload CMS. Enables seamless integration be
 
 **Documentation:** [plugins.delmaredigital.com/docs/better-auth](https://plugins.delmaredigital.com/docs/better-auth) · [Overview](https://plugins.delmaredigital.com/better-auth)
 
+> ⚠️ **Update to 0.15.2: security fixes.** If your users collection has no `create`, `update` and `delete` rules, as in this README before 0.15.2, any signed-in user can make themselves an admin. Add [the rules below](#2-users-collection) and check who has the admin role. Also, `isAdmin()` and the other role helpers now refuse OAuth access tokens and API keys, which used to act with all rights of their owner. If your own rules check `req.user.role === 'admin'`, as this README once showed, those still let them in: use `isAdmin()`. [Changelog](CHANGELOG.md)
+
 > ⚠️ **Upgrading to 0.15?** Upgrade Payload and your matching database adapter to 3.95.0 or later 3.x first. Earlier SQL adapters can report a failed commit as a successful save. Check your Node, Next.js and React versions before installing. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-15)
 
 > ⚠️ **0.14.0 raises the minimum peer versions, for security fixes only.** Better Auth `>=1.7.7` (critical Magic Link account takeover, fixed 1.7.7), Next.js `>=16.4.1` (two critical RCEs, fixed 16.4.1), Payload `>=3.90.0` (about twenty advisories, several critical, fixed 3.90.0) and Node `>=22.23.4` (Node 20 is end-of-life and unpatched). The plugin's own behaviour is unchanged. **If you applied the 0.11.0 `account.issuer` migration, run the cleanup migration first** (Better Auth 1.7.3 reverted that schema; see below). If you cannot upgrade a peer yet, stay on 0.13.2 and apply the upstream workarounds; details and links in the [CHANGELOG](CHANGELOG.md#0140---2026-10-22).
@@ -75,7 +77,13 @@ export const betterAuthOptions: Partial<BetterAuthOptions> = {
 ```ts
 // src/collections/Users/index.ts
 import type { CollectionConfig } from 'payload'
-import { betterAuthStrategy } from '@delmaredigital/payload-better-auth'
+import {
+  betterAuthStrategy,
+  canUpdateOwnFields,
+  hasAdminRoles,
+  isAdmin,
+  isAdminOrSelf,
+} from '@delmaredigital/payload-better-auth'
 
 export const Users: CollectionConfig = {
   slug: 'users',
@@ -84,12 +92,13 @@ export const Users: CollectionConfig = {
     strategies: [betterAuthStrategy()],
   },
   access: {
-    read: ({ req }) => {
-      if (!req.user) return false
-      if (req.user.role === 'admin') return true
-      return { id: { equals: req.user.id } }
-    },
-    admin: ({ req }) => req.user?.role === 'admin',
+    // Keep all of these. Payload opens an operation without a rule to every signed-in
+    // user, who could then change their own role.
+    read: isAdminOrSelf(),
+    create: isAdmin(),
+    update: canUpdateOwnFields({ allowedFields: ['name'] }),
+    delete: isAdmin(),
+    admin: hasAdminRoles(),
   },
   fields: [
     { name: 'email', type: 'email', required: true, unique: true },
@@ -108,6 +117,10 @@ export const Users: CollectionConfig = {
   ],
 }
 ```
+
+People can change their own name, and admins can change everything. Sign-up goes
+through Better Auth and does not need `create`. These helpers refuse API keys
+and OAuth access tokens; to let them in, see the [API keys guide](https://plugins.delmaredigital.com/docs/better-auth/guides/api-keys).
 
 Every `additionalFields` entry needs a matching field here. Scalars map to the
 obvious Payload type; an array-typed one (`string[]` / `number[]`) needs a field

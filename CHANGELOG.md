@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.2] - Unreleased
+
+Security fixes. The database schema and the versions you need of Payload, Better Auth and Next.js stay the same.
+
+### Who is affected
+
+- **Sites whose users collection has no `create`, `update` or `delete` rule**, which is what the README and the quick start showed. Payload opens an operation without a rule to every signed-in user, so anyone can give themselves the admin role. This release warns about it but can't fix it for you.
+- **OAuth providers** (`@better-auth/oauth-provider`) that issue JWT access tokens for their own address. An app that an admin allowed to do no more than `posts:read` could list users, make an admin, change email addresses and delete users.
+- **Sites with `enableSessionForAPIKeys`.** An admin's API key could do the same, whatever permissions it had.
+- **Sites with Better Auth's `admin()` plugin.** API keys and OAuth tokens of a banned person kept working. When `banned` was set through Payload, such as in the admin panel, the person even stayed signed in.
+- **Sites with the API keys page in the admin panel.** Anyone who opened its address saw the names of your collections, signed out or not. `TwoFactorView` and `PasskeysView` had the same problem on sites that add them as admin views.
+- **Sites where people delete their accounts.** Their API keys, passkeys and other records stayed behind, and someone with two-factor sign-in could not be deleted at all.
+- **New sites on Postgres.** When several people signed up at the same moment on an empty database, each of them could become an admin.
+
+### What to do
+
+1. **Give your users collection all its rules.** Copy them from the [quick start](https://plugins.delmaredigital.com/docs/better-auth/quick-start#step-2-users-collection), then check who has the admin role. The plugin warns at every start when an ordinary user could change their role, or change, delete or add other users.
+2. **Look for `req.user.role === 'admin'` in your access rules.** Earlier versions of the README and the quick start showed this check. It is still true for an admin's token or key. Use `isAdmin()`, or add `&& isSessionUser(req.user)`. The plugin warns at every start when the rules of your collections with accounts let tokens or keys through. It can't check your other collections.
+3. If you are an OAuth provider or use `enableSessionForAPIKeys`, look for users, roles and email addresses that apps or keys may have changed.
+4. If you set `access` in `betterAuthCollections()`, name all of `read`, `create`, `update` and `delete` there. One you leave out is open to every signed-in user, which lets them add or change sessions and accounts.
+
+### What changes
+
+**For API keys and OAuth access tokens:**
+
+- `isAdmin`, `isAdminField`, `isAdminOrSelf`, `canUpdateOwnFields`, `hasAdminRoles`, `isAuthenticated`, `isAuthenticatedField`, `hasRole`, `hasRoleField`, `requireAllRoles`, `hasAnyRole` and `hasAllRoles` refuse them. To let them in, give the collection a rule that names the permission, such as `requirePermission('posts', 'write')` or `allowSessionOrPermission('posts', 'read')`. Or pass `allowTokens` to the helper: `hasRole(['editor'], { allowTokens: 'posts:write' })`, or `true` for any key or token.
+- `requirePermission()` and the other permission helpers also accept OAuth tokens with a scope of the same name: with `requirePermission()` from people who may manage API keys, with `allowSessionOrPermission()` from everyone. Before, they refused every token. For keys nothing changes, except that `requireAllPermissions([])` now lets nobody in.
+- `getServerSession()` and `getServerUser()` return `null` for an API key. `{ allowTokens: true }` returns the owner as before.
+- Every Better Auth endpoint except `GET /get-session` answers 403 to an API key.
+- The generated auth collections and the security pages refuse both. So does `GET /api/users/me` when your users collection uses `isAdminOrSelf()`.
+- A token that an app got for itself, without a person, signs nobody in.
+
+**For banned people**, on sites with the `admin()` plugin:
+
+- Their API keys and OAuth tokens stop, and work again when the ban ends.
+- Setting `banned` through Payload ends their sessions in the same transaction, and Payload and the session helpers refuse them. An admin who is banned while impersonating someone loses that session too. If you turned on Better Auth's `cookieCache`, its less sensitive endpoints can accept the old session until the cache runs out.
+
+**For deleting a user:**
+
+- Their sessions, accounts, two-factor secrets, passkeys, memberships, the invitations they sent, OAuth tokens and API keys go with them in one step, or nothing does. Remove your own cleanup of these collections from `deleteUser.beforeDelete`. Invitations that nobody accepted yet must be sent again by someone else.
+- API keys left behind by users you deleted earlier stop working.
+- If something else still needs the user, such as an article with a required author, the plugin refuses with a 409 that names the table.
+- If some of your API keys belong to organizations and your IDs are numbers, a user and an organization can have the same ID. Deleting that user then stops with an error until you name the key configurations of organizations in the new option `organizationApiKeyConfigs` of `betterAuthCollections()`.
+
+**For everyone:**
+
+- The API keys page is only for people with access to the admin panel. The two-factor and passkey views refuse signed-out visitors, and show people without access to the admin panel only their own settings.
+- On an empty Postgres database, only one of several people who sign up at the same moment becomes an admin.
+
+New exports: `isSessionUser()` and the types `TokenOptIn` and `RoleAccessOptions`.
+
 ## [0.15.1] - 2026-12-10
 
 ### Fixed

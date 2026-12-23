@@ -21,6 +21,11 @@ import {
 } from '../utils/detectEnabledPlugins.js'
 import type { ApiKeyPermissionsConfig } from '../types/apiKey.js'
 import { getRoleField, hasAnyRole, normalizeRoles } from '../utils/access.js'
+import { leaveRecordsToUser } from '../adapter/deleteUser.js'
+import { warnAboutOpenRules } from './startupChecks.js'
+import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
+import { credentialFields } from '../utils/credential.js'
+import { isAnyBanned, isBanned, needsCurrentSession, peopleBehind } from '../utils/ban.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -312,7 +317,8 @@ async function handleApiKeyCreate(
   try {
     // Get the current session to find the user. Read-only: this handler answers
     // with its own JSON Response, so a refreshed cookie would never reach the client.
-    const session = await authApi.getSession({ headers, query: { disableRefresh: true } })
+    // A cached session may have ended already, which is no basis for a new key.
+    const session = await authApi.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user?.id) {
       return new Response(
         JSON.stringify({ error: 'Unauthorized' }),
@@ -491,15 +497,61 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         }
       }
 
+      // The request Better Auth gets
+      const request = new Request(url.toString(), {
+        method: req.method || 'GET',
+        headers: req.headers,
+        body,
+      })
+
+      // Better Auth can be told to accept a trailing slash (`advanced.skipTrailingSlashes`).
+      const route = pathname.replace(/\/+$/, '')
+
+      // To Better Auth an API key is a full session of its owner, on every endpoint:
+      // it could list and revoke sessions, add a passkey, or trade itself for a token
+      // or a cookie that no longer looks like a key. A key opens what its permissions
+      // say, and none of them name these endpoints, so it only gets to ask who it is.
+      const basePath = ((auth.options as { basePath?: string } | undefined)?.basePath ?? '/api/auth').replace(/\/+$/, '')
+      const authPath = route.startsWith(`${basePath}/`) ? route.slice(basePath.length) : route
+      const readsSession = req.method === 'GET' && authPath === '/get-session'
+      if (
+        !readsSession &&
+        (await isApiKeyRequest(auth, {
+          headers: request.headers,
+          path: authPath,
+          request,
+          body: parsedBody,
+          query: Object.fromEntries(url.searchParams),
+        }))
+      ) {
+        return new Response(
+          JSON.stringify({ error: 'Forbidden: API keys cannot be used here. Sign in instead.' }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      if (
+        needsCurrentSession(auth, authPath) &&
+        !(await (auth.api as unknown as AuthApi).getSession({
+          headers: req.headers,
+          query: { disableCookieCache: true, disableRefresh: true },
+        }))
+      ) {
+        return new Response(
+          JSON.stringify({ error: 'Unauthorized' }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
       // Guard API key mutation and list endpoints — require admin role
       const isApiKeyMutation =
         req.method === 'POST' &&
-        (pathname.endsWith('/api-key/create') ||
-          pathname.endsWith('/api-key/update') ||
-          pathname.endsWith('/api-key/delete'))
+        (route.endsWith('/api-key/create') ||
+          route.endsWith('/api-key/update') ||
+          route.endsWith('/api-key/delete'))
 
       const isApiKeyList =
-        req.method === 'GET' && pathname.endsWith('/api-key/list')
+        req.method === 'GET' && route.endsWith('/api-key/list')
 
       if (isApiKeyMutation || isApiKeyList) {
         // Authorization check only. The Response the client gets comes from Better
@@ -508,7 +560,7 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         // don't let this read extend the session row.
         const session = await (auth.api as unknown as AuthApi).getSession({
           headers: req.headers,
-          query: { disableRefresh: true },
+          query: { disableCookieCache: true, disableRefresh: true },
         })
         if (!session?.user?.id) {
           return new Response(
@@ -555,7 +607,7 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
       // Intercept API key creation requests to inject userId from session
       const isApiKeyCreate =
         req.method === 'POST' &&
-        pathname.endsWith('/api-key/create')
+        route.endsWith('/api-key/create')
 
       if (isApiKeyCreate && parsedBody) {
         return handleApiKeyCreate(
@@ -566,15 +618,12 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         )
       }
 
-      // Create a new Request for Better Auth
-      const request = new Request(url.toString(), {
-        method: req.method || 'GET',
-        headers: req.headers,
-        body,
-      })
-
       const response = await auth.handler(request)
 
+      if (readsSession && response.ok) {
+        const session = (await response.clone().json().catch(() => null)) as Parameters<typeof peopleBehind>[0]
+        if (await isAnyBanned(req.payload, auth, peopleBehind(session))) return Response.json(null)
+      }
       return response
     } catch (error) {
       console.error('[better-auth] Endpoint handler error:', error)
@@ -891,6 +940,8 @@ export function createBetterAuthPlugin(
         betterAuth: {
           ...(config.custom?.betterAuth as Record<string, unknown> | undefined),
           authBasePath,
+          // `requirePermission` reads it: whose tokens count.
+          apiKeyRole: options.admin?.apiKey?.requiredRole ?? options.admin?.login?.requiredRole ?? 'admin',
         },
       },
       admin: {
@@ -941,6 +992,9 @@ export function createBetterAuthPlugin(
           console.error('[better-auth] Failed to create auth:', error)
           throw error
         }
+        // Not awaited: a rule that hangs must not keep the site from starting.
+        void warnAboutOpenRules(payload, auth).catch(() => {})
+        leaveRecordsToUser(payload, auth)
         authInstance = auth // retained only as an HMR/back-compat reference
 
         // Warn if nextCookies() plugin is detected — it's incompatible with Payload CMS.
@@ -1199,7 +1253,8 @@ export function betterAuthStrategy(
                 },
               })
 
-              if (jwtPayload?.sub) {
+              // A client that signs in for itself gets a token about itself, not about a user.
+              if (jwtPayload?.sub && jwtPayload.sub !== jwtPayload.azp) {
                 const users = await payload.find({
                   collection: usersCollection,
                   overrideAccess: true,
@@ -1208,7 +1263,7 @@ export function betterAuthStrategy(
                   depth: 0,
                 })
 
-                if (users.docs.length > 0) {
+                if (users.docs.length > 0 && !isBanned(auth, users.docs[0])) {
                   // Extract org context and scopes from JWT claims
                   const oauthOrgId = (jwtPayload as Record<string, unknown>).organizationId
                   const oauthScopes = typeof jwtPayload.scope === 'string'
@@ -1245,7 +1300,7 @@ export function betterAuthStrategy(
                   const oauthUser = {
                     ...userDoc,
                     id: userDoc.id,
-                    oauthScopes,
+                    ...credentialFields({ kind: 'oauthToken', scopes: oauthScopes }),
                     collection: usersCollection,
                     _strategy: 'better-auth' as const,
                     ...(hasOrgMembership ? { activeOrganizationId: oauthOrgId } : {}),
@@ -1274,6 +1329,12 @@ export function betterAuthStrategy(
         })
 
         if (users.docs.length === 0) {
+          return { ...(responseHeadersResult ?? {}), user: null }
+        }
+
+        // An administrator who takes over someone's session must not be banned either.
+        const [, impersonatedBy] = peopleBehind(sessionData)
+        if (isBanned(auth, users.docs[0]) || (await isAnyBanned(payload, auth, [impersonatedBy]))) {
           return { ...(responseHeadersResult ?? {}), user: null }
         }
 
@@ -1342,18 +1403,14 @@ export function betterAuthStrategy(
         // `apiKeyScopes` stays `undefined` for non-API-key requests so consumers can
         // distinguish "key with no scopes" ([]) from "not an API key" (undefined).
         //
-        // Transport: whether a header is treated as an API key is decided by Better
-        // Auth's api-key plugin inside `getSession()` above, not here. By default that
-        // plugin reads ONLY `x-api-key`; `Authorization: Bearer <key>` is a session or
-        // OAuth token to Better Auth and yields no session unless the app configured
-        // `apiKeyHeaders` / `customAPIKeyGetter` to accept it. The `authorization`
-        // fallback below only matters for apps that did so — with a default
-        // configuration the row lookup finds nothing for a Bearer value and this
-        // request carries no scopes.
-        let apiKeyScopes: string[] | undefined
-        const apiKeyHeader = headers.get('x-api-key') || headers.get('authorization')?.replace('Bearer ', '')
+        // Whether this is an API key request is for Better Auth's api-key plugin to say:
+        // it knows which headers or getter the site configured. Without a plugin to ask,
+        // the usual headers count when they lead to a key's row.
+        const viaApiKey = await isApiKeyRequest(auth, { headers, path: '/get-session' })
+        let apiKeyScopes: string[] | undefined = viaApiKey ? unknownScopes() : undefined
+        const mayBeApiKey = viaApiKey ?? Boolean(headers.get('x-api-key') || headers.get('authorization'))
         const sessionId = (sessionData.session as Record<string, unknown> | null)?.id
-        if (apiKeyHeader && sessionId != null) {
+        if (mayBeApiKey && sessionId != null) {
           // The mock-session id is the API key row id. Coerce for serial IDs.
           let apiKeyId: string | number = sessionId as string | number
           if (idType === 'number' && typeof apiKeyId === 'string' && /^\d+$/.test(apiKeyId)) {
@@ -1423,8 +1480,9 @@ export function betterAuthStrategy(
               }
             }
           } catch {
-            // API keys collection might not exist, or the id was a regular session id
-            // (no matching row) — continue without org/scope context.
+            // The API keys collection might not exist, or have another slug than
+            // `apiKeysCollection` — continue without org context. A key keeps the empty
+            // scopes from above, so it never passes for its owner's session.
           }
         }
 
@@ -1436,7 +1494,7 @@ export function betterAuthStrategy(
             ...(organizationRole && { organizationRole }), // Add org role if found
             // API-key scopes, mirroring oauthScopes on the JWT path. `[]` for a key with
             // no permissions; absent entirely for non-API-key requests.
-            ...(apiKeyScopes && { apiKeyScopes }),
+            ...credentialFields(apiKeyScopes ? { kind: 'apiKey', scopes: apiKeyScopes } : { kind: 'session' }),
             collection: usersCollection,
             _strategy: 'better-auth',
           },

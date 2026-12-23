@@ -6,6 +6,16 @@
 
 import type { BasePayload } from 'payload'
 import type { PayloadWithAuth } from '../plugin/index.js'
+import { isAnyBanned, peopleBehind } from './ban.js'
+import { isApiKeyRequest } from './apiKeyRequest.js'
+
+type KeyOptIn = {
+  /**
+   * Return the owner for a request made with an API key.
+   * @default false
+   */
+  allowTokens?: boolean
+}
 
 type DefaultUser = {
   id: string
@@ -26,6 +36,11 @@ export type Session<TUser = DefaultUser> = {
 
 /**
  * Get the current session from headers.
+ *
+ * A request made with an API key has no session here, though Better Auth would answer
+ * with one of the key's owner: nothing in it says that a key was used, or what the key
+ * may do. Pass `{ allowTokens: true }` to get that session anyway. An OAuth access token
+ * is never a session, here or to Better Auth.
  *
  * Accepts an optional generic type parameter to narrow the user type.
  * Pass your Payload-generated `User` type for full type safety.
@@ -51,13 +66,18 @@ export type Session<TUser = DefaultUser> = {
  */
 export async function getServerSession<TUser = DefaultUser>(
   payload: BasePayload,
-  headers: Headers
+  headers: Headers,
+  { allowTokens = false }: KeyOptIn = {}
 ): Promise<Session<TUser> | null> {
   try {
     const payloadWithAuth = payload as PayloadWithAuth
 
     if (!payloadWithAuth.betterAuth) {
       console.error('[session] Better Auth not initialized')
+      return null
+    }
+
+    if (!allowTokens && (await isApiKeyRequest(payloadWithAuth.betterAuth, { headers, path: '/get-session' }))) {
       return null
     }
 
@@ -70,6 +90,7 @@ export async function getServerSession<TUser = DefaultUser>(
       headers,
       query: { disableRefresh: true },
     })
+    if (await isAnyBanned(payload, payloadWithAuth.betterAuth, peopleBehind(session))) return null
     return session as Session<TUser> | null
   } catch (error) {
     console.error('[session] Error getting session:', error)
@@ -102,13 +123,14 @@ export async function getServerSession<TUser = DefaultUser>(
  */
 export async function getServerUser<TUser = DefaultUser>(
   payload: BasePayload,
-  headers: Headers
+  headers: Headers,
+  options?: KeyOptIn
 ): Promise<TUser | null> {
-  const session = await getServerSession<TUser>(payload, headers)
+  const session = await getServerSession<TUser>(payload, headers, options)
   return session?.user ?? null
 }
 
-export type SessionHelperOptions = {
+export type SessionHelperOptions = KeyOptIn & {
   /**
    * ID type strategy matching your adapter's `adapterConfig.idType`.
    *
@@ -181,7 +203,7 @@ export function createSessionHelpers<TUser = DefaultUser>(
     payload: BasePayload,
     headers: Headers
   ): Promise<Session<TUser> | null> => {
-    const session = await getServerSession<TUser>(payload, headers)
+    const session = await getServerSession<TUser>(payload, headers, options)
     if (!session || !shouldCoerceIds) return session
     return {
       user: coerceIds(session.user),

@@ -1,9 +1,8 @@
-import type { AdminViewProps, Locale } from 'payload'
-import { DefaultTemplate } from '@payloadcms/next/templates'
-import { getVisibleEntities } from '@payloadcms/ui/shared'
+import type { AdminViewProps } from 'payload'
 import { ApiKeysManagementClient, type OrganizationOption } from '../ApiKeysManagementClient.js'
 import { getApiKeyPermissionsConfig } from '../../../plugin/index.js'
 import { generateCollectionPermissions } from '../../../utils/generatePermissions.js'
+import { renderSecurityView } from './securityView.js'
 
 type ApiKeysViewProps = AdminViewProps
 
@@ -54,54 +53,21 @@ async function getUserOrganizations(
 }
 
 /**
- * API Keys management view for Payload admin panel.
- * Server component that provides the admin layout.
+ * API keys management view for Payload's admin panel. It names your collections and the
+ * user's organizations, so it is only for people with access to the admin panel.
  */
-export async function ApiKeysView({
-  initPageResult,
-  params,
-  searchParams,
-}: ApiKeysViewProps) {
-  const { req } = initPageResult
-  const { payload } = req
-
-  // Await params/searchParams for Next.js 15+ compatibility
-  const resolvedParams = params ? await params : undefined
-  const resolvedSearchParams = searchParams ? await searchParams : undefined
-
-  const visibleEntities = getVisibleEntities({ req })
-
-  // Build permission definitions from collections. Pass the payload instance so
-  // the config resolves per-instance (not the last-initialized plugin's).
-  const permissionsConfig = getApiKeyPermissionsConfig(payload)
-  const permissions = generateCollectionPermissions(
-    payload.config.collections,
-    permissionsConfig?.excludeCollections
-  )
-
-  // Fetch user's organizations if the organization plugin is in use
-  const userId = req.user?.id
-  const organizations = userId
-    ? await getUserOrganizations(payload, userId)
-    : []
-
-  return (
-    <DefaultTemplate
-      i18n={req.i18n}
-      locale={req.locale as Locale | undefined}
-      params={resolvedParams}
-      payload={payload}
-      permissions={initPageResult.permissions}
-      searchParams={resolvedSearchParams}
-      user={req.user ?? undefined}
-      visibleEntities={visibleEntities}
-    >
-      <ApiKeysManagementClient
-        permissions={permissions}
-        organizations={organizations}
-      />
-    </DefaultTemplate>
-  )
+export async function ApiKeysView(props: ApiKeysViewProps) {
+  return renderSecurityView(props, async ({ payload, user }) => (
+    <ApiKeysManagementClient
+      // Pass the payload instance so the config resolves per-instance (not the
+      // last-initialized plugin's).
+      permissions={generateCollectionPermissions(
+        payload.config.collections,
+        getApiKeyPermissionsConfig(payload)?.excludeCollections
+      )}
+      organizations={await getUserOrganizations(payload, user.id)}
+    />
+  ))
 }
 
 export default ApiKeysView

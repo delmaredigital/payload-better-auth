@@ -1,6 +1,6 @@
 {
   "name": "@delmaredigital/payload-better-auth",
-  "version": "0.15.1",
+  "version": "0.15.2",
   "description": "Better Auth adapter and plugins for Payload CMS",
   "type": "module",
   "license": "MIT",
@@ -97,6 +97,7 @@
     "generate:types": "tsx src/scripts/generate-types.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:postgres": "sh scripts/test-postgres.sh",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "prepublishOnly": "pnpm build"
@@ -128,6 +129,7 @@
     "@better-auth/oauth-provider": "^1.7.30",
     "@better-auth/passkey": "^1.7.30",
     "@payloadcms/db-postgres": "3.95.0",
+    "@payloadcms/db-sqlite": "3.95.0",
     "@payloadcms/next": "^3.95.0",
     "@payloadcms/ui": "^3.95.0",
     "@swc/cli": "^0.8.2",
