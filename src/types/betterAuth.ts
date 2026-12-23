@@ -61,7 +61,10 @@ type OverrideRole<T, O extends readonly string[]> = T extends object
  * type MySession = typeof payload.betterAuth.$Infer.Session
  *
  * // Type-safe API calls
- * const result = await payload.betterAuth.api.getSession({ headers })
+ * const result = await payload.betterAuth.api.signOut({ headers })
+ *
+ * // Who is signed in? This also looks at bans, which `api.getSession()` doesn't.
+ * const session = await getServerSession(payload, headers)
  * ```
  */
 export type BetterAuthReturn<O extends BetterAuthOptions = BetterAuthOptions> = Auth<O>
@@ -80,7 +83,7 @@ export type BetterAuthReturn<O extends BetterAuthOptions = BetterAuthOptions> = 
  * const payload = await getPayload({ config })
  * const payloadWithAuth = payload as PayloadWithAuth
  *
- * const session = await payloadWithAuth.betterAuth.api.getSession({ headers })
+ * await payloadWithAuth.betterAuth.api.signOut({ headers })
  * ```
  */
 export type PayloadWithAuth<O extends BetterAuthOptions = BetterAuthOptions> =
@@ -100,9 +103,7 @@ export type PayloadWithAuth<O extends BetterAuthOptions = BetterAuthOptions> =
  * ```ts
  * const myHook: CollectionBeforeChangeHook = async ({ req }) => {
  *   const typedReq = req as PayloadRequestWithBetterAuth<typeof myBetterAuthOptions>
- *   const session = await typedReq.payload.betterAuth.api.getSession({
- *     headers: req.headers,
- *   })
+ *   const session = await getServerSession(typedReq.payload, req.headers)
  *   // ...
  * }
  * ```
@@ -131,9 +132,7 @@ export interface PayloadRequestWithBetterAuth<
  *   CollectionBeforeChangeHook
  * > = async ({ req, data }) => {
  *   // req.payload.betterAuth is fully typed
- *   const session = await req.payload.betterAuth.api.getSession({
- *     headers: req.headers,
- *   })
+ *   const session = await getServerSession(req.payload, req.headers)
  *   return data
  * }
  * ```
@@ -161,9 +160,7 @@ export type CollectionHookWithBetterAuth<
  *   method: 'post',
  *   handler: async (req) => {
  *     // req.payload.betterAuth is fully typed
- *     const session = await req.payload.betterAuth.api.getSession({
- *       headers: req.headers,
- *     })
+ *     const session = await getServerSession(req.payload, req.headers)
  *     return Response.json({ session })
  *   },
  * }
