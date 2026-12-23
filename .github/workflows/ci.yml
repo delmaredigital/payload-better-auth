@@ -85,6 +85,39 @@ jobs:
       - name: Test
         run: pnpm test:payload-4
 
+  # What unit tests can't see: that Next.js can bundle the package, and that the admin
+  # components it injects exist and render.
+  next-app:
+    name: Next.js app (Payload ${{ matrix.payload }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        payload: ['3', '4']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            compat/next-app/payload-${{ matrix.payload }}/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the package
+        run: pnpm build
+
+      - name: Build, start and use an app
+        run: sh scripts/test-next-app.sh ${{ matrix.payload }}
+
   postgres:
     name: Postgres 17, UUID and serial IDs (Payload ${{ matrix.payload }})
     runs-on: ubuntu-latest
@@ -137,8 +170,8 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      # Payload 3 needs it too: one test runs the plugin against the other major.
       - name: Install Payload 4
-        if: matrix.payload == '4'
         run: pnpm install --frozen-lockfile --ignore-workspace
         working-directory: compat/payload-4
 
@@ -149,10 +182,10 @@ jobs:
           import { readFileSync } from 'node:fs'
           const report = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/postgres-results.json`, 'utf8'))
           const tests = report.testResults.flatMap(suite => suite.assertionResults)
-          if (report.success !== true || report.numPassedTests < 98 || report.numFailedTests !== 0 ||
-              report.numPendingTests !== 0 || report.numTodoTests !== 0 || tests.length < 98 ||
+          if (report.success !== true || report.numPassedTests < 202 || report.numFailedTests !== 0 ||
+              report.numPendingTests !== 0 || report.numTodoTests !== 0 || tests.length < 202 ||
               tests.some(test => test.status !== 'passed')) {
-            throw new Error('Postgres integration suite must pass at least 98 tests with zero skipped, todo, pending or failed tests')
+            throw new Error('Postgres integration suite must pass at least 202 tests with zero skipped, todo, pending or failed tests')
           }
           console.log(`Verified ${report.numPassedTests} passing Postgres integration tests with zero skipped tests.`)
           NODE

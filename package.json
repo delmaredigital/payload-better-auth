@@ -220,5 +220,14 @@
   "dependencies": {
     "drizzle-orm": "0.45.2",
     "qrcode.react": "^4.2.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "dompurify": "^3.5.0",
+      "effect@3": "^3.22.1",
+      "minimatch@9": "^11.0.8",
+      "mongodb@7": "^7.9.0",
+      "mysql2@3": "^3.25.0"
+    }
   }
 }
