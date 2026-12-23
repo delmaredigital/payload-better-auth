@@ -1,4 +1,5 @@
 import * as orm from 'drizzle-orm'
+import { onPayload4 } from '../setup/major.js'
 import { pgTable, uuid, numeric, text, timestamp, boolean, integer, PgDialect } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/pg-proxy'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -606,7 +607,7 @@ describe('non-stored fields', () => {
 })
 
 describe('pinned Drizzle compatibility', () => {
-  const require = createRequire(import.meta.url)
+  const require = createRequire(onPayload4 ? new URL('../../compat/payload-4/package.json', import.meta.url) : import.meta.url)
   const adapterRequire = createRequire(require.resolve('@payloadcms/db-postgres'))
   const entry = adapterRequire.resolve('@payloadcms/drizzle')
   it('pins exactly the ORM version installed Payload uses', () => {

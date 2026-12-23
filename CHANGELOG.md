@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Payload 4 support, in the same package.** The plugin now runs on Payload 3.95.0 or later 3.x and on Payload 4.0.0-beta.15 or later, so the separate `next` release line ends. Access control, sessions, API keys, two-factor sign-in, passkeys and the database adapter are tested with the same suites on both.
+- Seven entry points for Payload 4, each named after the one it stands in for: `/components/payload-4`, `/components/auth/payload-4`, `/components/twoFactor/payload-4`, `/components/login-passkey/payload-4`, `/rsc/payload-4`, `/rsc/passkey/payload-4` and `/rsc/api-key/payload-4`. The plugin picks the right ones for the components it adds itself.
+
+### Changed
+
+- `next` and `@payloadcms/next` are optional peer dependencies, because Payload 4 also runs without Next.js.
+
+### Upgrading
+
+- **On Payload 3**, nothing changes: the same exports, options, database schema and looks.
+- **On the `next` release line (0.40.0-next.x)**, upgrade Payload to beta.15 first, then:
+  1. Run `payload generate:importmap`. The paths of the plugin's own components changed.
+  2. Add `/payload-4` to any import or component path of yours that uses `/rsc`, `/rsc/passkey` or `/rsc/api-key`.
+  3. Only if you run without Next.js, do the same for `/components`, `/components/auth`, `/components/twoFactor` and `/components/login-passkey`.
+
+  There is no schema change from the plugin. A database last migrated on beta.13 or earlier needs Payload's own row ID migration.
+- **From Payload 3 to Payload 4**, follow the [Payload 4 guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/payload-4). On Postgres and SQLite, Payload's row ID migration must come before any other. Set `versions: false` and `authorship: false` on the users collection you define yourself; the plugin already does so on the ones it generates.
+
 ## [0.15.1] - 2026-12-10
 
 ### Fixed

@@ -18,14 +18,11 @@ Better Auth adapter and plugins for Payload CMS. Enables seamless integration be
 
 ## Payload 4
 
-Use the release line for your Payload major.
+The same package runs on Payload 3 and Payload 4, from 4.0.0-beta.15. Payload 4 is still a beta, so pin its exact version.
 
-| You run | Plugin version | npm tag |
-|---|---|---|
-| Payload 3.95.0 or later 3.x | 0.15.x | `latest` |
-| Payload 4 beta.13 or later beta | 0.40.0-next.6 | `next` |
+The plugin puts the right admin components in your config by itself. If you name or import components yourself, some paths end in `/payload-4` on Payload 4, such as `@delmaredigital/payload-better-auth/rsc/payload-4`.
 
-Pin the exact plugin prerelease for a Payload 4 beta app. See the [Payload 4 upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/payload-4) for the supported versions, migration steps and known admin styling issue.
+See the [Payload 4 guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/payload-4) for the full list, and to move a site from Payload 3, or from the earlier `@next` release line.
 
 > **Upgrading from 0.12 to 0.13?** No code, config or data changes are needed; 0.13.0 is not breaking, despite the minor bump. One behavior to know: `payload.auth({ headers })` no longer extends the session unless you pass `canSetHeaders: true` and forward `responseHeaders`, so a call that can't deliver a refreshed cookie is now a pure read. 0.13.2 adds the optional [`roleField`](#naming-the-role-field) setting.
 >
@@ -47,7 +44,7 @@ For AI-assisted exploration: [DeepWiki](https://deepwiki.com/delmaredigital/payl
 pnpm add @delmaredigital/payload-better-auth better-auth
 ```
 
-Payload 3 apps require matching Payload 3.95.0 or later 3.x packages, Better Auth 1.7.7 or later 1.x, Next.js 16.4.5 or later 16.x, React `~19.2.9 || ^19.3.1` and Node `^22.23.5 || ^24.22.3 || >=26.13.1`.
+You need matching Payload packages (3.95.0 or later 3.x, or 4.0.0-beta.15 or later), Better Auth 1.7.7 or later 1.x, Next.js 16.4.5 or later 16.x, React `~19.2.9 || ^19.3.1` and Node `^22.23.5 || ^24.22.3 || >=26.13.1`. Payload 4 itself needs React 19.3.1 and Node 24.22.3.
 
 ## Quick Start
 
