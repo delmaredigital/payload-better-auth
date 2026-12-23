@@ -417,6 +417,23 @@ describe('sites that differ', () => {
       expect([await status('member', '/forkeys'), await status('member', '/foranyone')]).toEqual([403, 200])
     })
 
+    it('says once why a key with the permission was refused, and not for other reasons', async () => {
+      vi.resetModules()
+      const { requirePermission: fresh } = await import('../../src/index.js')
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const ask = async (key: string, action: string) => {
+        const headers = new Headers({ 'x-api-key': keys[key] })
+        const { user } = await site.payload.auth({ headers })
+        return fresh('notes', action)({ req: { payload: site.payload, headers, user } } as never)
+      }
+      expect([await ask('second', 'read'), await ask('member', 'write')]).toEqual([true, false])
+      expect(warn).not.toHaveBeenCalled()
+      expect([await ask('member', 'read'), await ask('member', 'read')]).toEqual([false, false])
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toContain('allowAnyOwner: true')
+      warn.mockRestore()
+    })
+
     it('stops with a ban of its owner, and works again when that ends', async () => {
       const all = async () => [await status('second'), await status('second', '/forkeys'), await status('second', '/foranyone'), await status('second', '/anykey')]
       for (const [ban, answer] of [
@@ -489,23 +506,46 @@ describe('sites that differ', () => {
     expect((await site.browser().fetch('/organizations', { headers: { 'x-api-key': key } })).status).toBe(403)
   }, 60_000)
 
-  it("asks before it deletes keys that may be an organization's, and leaves those it was told about", async () => {
-    const run = async (collections?: { organizationApiKeyConfigs: string[] }) => {
-      const site = await start('serial', { collections })
+  describe.each(['serial', 'uuid'] as IDType[])('deleting someone who has API keys, with %s ids', (idType) => {
+    const both = [{ configId: 'default' }, { configId: 'teams', references: 'organization' as const }]
+    /** The first user and the first organization: with numbers for ids, both are 1. */
+    const run = async ({ keys, ...options }: { keys: string[] } & Parameters<typeof start>[1]) => {
+      const site = await start(idType, options)
       const browser = site.browser()
       const user = await browser.signUp('owner')
       const { json: org } = await browser.fetch('/auth/organization/create', { body: { name: 'Org', slug: 'org' } })
-      expect(String(org.id)).toBe(String(user.id))
-      for (const configId of ['default', 'teams']) {
-        await site.payload.create({ collection: 'apikeys', data: { key: configId, referenceId: String(user.id), configId }, overrideAccess: true })
+      expect(String(org.id) === String(user.id)).toBe(idType === 'serial')
+      const api = site.payload.betterAuth.api as unknown as { createApiKey: (args: object) => Promise<unknown> }
+      for (const configId of keys) {
+        const owner = { userId: String(user.id), ...(configId === 'teams' && { organizationId: String(org.id) }) }
+        await api.createApiKey({ body: { name: configId, configId, ...owner } })
       }
-      const { status } = await browser.fetch('/auth/delete-user', { body: { password: PASSWORD } })
+      const { status, json } = await browser.fetch('/auth/delete-user', { body: { password: PASSWORD } })
       const { docs } = await site.payload.find({ collection: 'apikeys', overrideAccess: true })
-      return { deleted: status === 200, users: await counter(site)('users'), sessions: await counter(site)('sessions'), keys: docs.map(({ configId }) => configId).sort() }
+      return { status, message: json?.message, users: await counter(site)('users'), sessions: await counter(site)('sessions'), keys: docs.map(({ configId }) => configId).sort() }
     }
-    expect(await run()).toEqual({ deleted: false, users: 1, sessions: 1, keys: ['default', 'teams'] })
-    expect(await run({ organizationApiKeyConfigs: ['teams'] })).toEqual({ deleted: true, users: 0, sessions: 0, keys: ['teams'] })
-  }, 120_000)
+    const deleted = { status: 200, users: 0, sessions: 0 }
+
+    it('deletes them when no keys belong to organizations', async () => {
+      expect(await run({ keys: ['default'] })).toMatchObject({ ...deleted, keys: [] })
+    }, 60_000)
+
+    it('deletes them when organizations can have keys, but theirs has none', async () => {
+      expect(await run({ keys: ['default'], apiKeyConfigs: both })).toMatchObject({ ...deleted, keys: [] })
+    }, 60_000)
+
+    it('asks first when an organization with the same id has keys, and says what to do', async () => {
+      const answer = await run({ keys: ['default', 'teams'], apiKeyConfigs: both })
+      if (idType === 'uuid') return expect(answer).toMatchObject({ ...deleted, keys: ['teams'] })
+      expect(answer).toMatchObject({ status: 409, users: 1, sessions: 1, keys: ['default', 'teams'] })
+      expect(answer.message).toContain("organizationApiKeyConfigs: ['teams']")
+    }, 60_000)
+
+    it('leaves the keys it was told about', async () => {
+      const collections = { organizationApiKeyConfigs: ['teams'] }
+      expect(await run({ keys: ['default', 'teams'], apiKeyConfigs: both, collections })).toMatchObject({ ...deleted, keys: ['teams'] })
+    }, 60_000)
+  })
 
   it('keeps the generated collections closed where custom rules leave gaps, and to keys always', async () => {
     const site = await start('serial', {

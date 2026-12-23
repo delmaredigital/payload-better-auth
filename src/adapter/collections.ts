@@ -156,7 +156,8 @@ export type BetterAuthCollectionsOptions = {
    * takes the keys of an organization that happens to have the same serial id.
    * `[]` says that every key belongs to a user.
    *
-   * Without it, deleting a user stops with an error when it can't tell.
+   * Without it, deleting a user stops with an error when an organization with the same id
+   * has keys.
    */
   organizationApiKeyConfigs?: string[]
 
