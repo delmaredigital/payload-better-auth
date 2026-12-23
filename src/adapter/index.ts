@@ -16,6 +16,7 @@ import {
 import type { DBAdapter, BetterAuthOptions } from 'better-auth'
 import { type PayloadTransaction, withPayloadTransaction } from './transaction.js'
 import { createPostgresAtomic, lockPostgresRow, type AtomicWrites } from './atomic-postgres.js'
+import { completeRequest } from './request.js'
 import type {
   BasePayload,
   PayloadRequest,
@@ -408,8 +409,7 @@ export function payloadAdapter({
           operation: ScopedMutationOperation, req: LocalRequest,
         ) {
           if (adapterConfig.beforeScopedMutation) {
-            const { createLocalReq } = await import('payload')
-            const localReq = await createLocalReq({ req }, payload)
+            const localReq = await completeRequest(payload, req)
             // Host locks can be memoized by request identity. A replacement
             // would also lose the scope's guard against a rolled-back session.
             if (localReq !== req) throw new Error('[payload-adapter] Payload replaced the scoped mutation request')

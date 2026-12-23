@@ -13,6 +13,7 @@ import type {
   PayloadHandler,
   Config,
 } from 'payload'
+import * as payloadExports from 'payload'
 import type { betterAuth, BetterAuthOptions } from 'better-auth'
 import { detectAuthConfig } from '../utils/detectAuthConfig.js'
 import {
@@ -600,6 +601,15 @@ function generateAuthEndpoints(basePath: string, adminOptions?: BetterAuthPlugin
   }))
 }
 
+const PACKAGE = '@delmaredigital/payload-better-auth'
+
+/**
+ * Where the plugin's own components load from. Payload 4 has its own entries: the
+ * admin template lives in another package there, and Next.js is optional. Payload 3
+ * has `createLocalReq`, which Payload 4 dropped.
+ */
+const forMajor = 'createLocalReq' in payloadExports ? '' : '/payload-4'
+
 /**
  * Injects admin components into the Payload config when disableLocalStrategy is detected.
  */
@@ -624,7 +634,7 @@ function injectAdminComponents(
   const logoutButton = adminOptions.disableLogoutButton
     ? (existingComponents.logout as { Button?: string })?.Button
     : adminOptions.logoutButtonComponent ??
-      '@delmaredigital/payload-better-auth/components#LogoutButton'
+      `${PACKAGE}/components${forMajor}#LogoutButton`
 
   // Build beforeLogin config. Payload renders `beforeLogin` inside its OWN
   // login view — which this plugin replaces below unless `disableLoginView` is
@@ -655,7 +665,7 @@ function injectAdminComponents(
           ? existingBeforeLogin
           : [existingBeforeLogin]),
         adminOptions.beforeLoginComponent ??
-          '@delmaredigital/payload-better-auth/components#BeforeLogin',
+          `${PACKAGE}/components${forMajor}#BeforeLogin`,
       ]
     : existingBeforeLogin
 
@@ -667,7 +677,7 @@ function injectAdminComponents(
     : {
         Component:
           adminOptions.loginViewComponent ??
-          '@delmaredigital/payload-better-auth/rsc#LoginViewWrapper',
+          `${PACKAGE}/rsc${forMajor}#LoginViewWrapper`,
         path: '/login' as const,
       }
 
@@ -743,7 +753,7 @@ function injectManagementComponents(
 
   if (enabledPlugins.hasApiKey) {
     managementViews.securityApiKeys = {
-      Component: '@delmaredigital/payload-better-auth/rsc/api-key#ApiKeysView',
+      Component: `${PACKAGE}/rsc/api-key${forMajor}#ApiKeysView`,
       path: paths.apiKeys,
     }
   }
@@ -755,7 +765,7 @@ function injectManagementComponents(
           ? existingAfterNavLinks
           : [existingAfterNavLinks]),
         {
-          path: '@delmaredigital/payload-better-auth/components/management#SecurityNavLinks',
+          path: `${PACKAGE}/components/management#SecurityNavLinks`,
           clientProps: {
             showApiKeys: enabledPlugins.hasApiKey,
           },
@@ -778,7 +788,7 @@ function injectManagementComponents(
       label: 'Two-Factor Authentication',
       admin: {
         components: {
-          Field: '@delmaredigital/payload-better-auth/components#TwoFactorField',
+          Field: `${PACKAGE}/components${forMajor}#TwoFactorField`,
         },
       },
     })
@@ -791,7 +801,7 @@ function injectManagementComponents(
       label: 'Passkeys',
       admin: {
         components: {
-          Field: '@delmaredigital/payload-better-auth/components/passkey#PasskeysField',
+          Field: `${PACKAGE}/components/passkey#PasskeysField`,
         },
       },
     })

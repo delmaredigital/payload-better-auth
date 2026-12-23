@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 // api-key capability comes from a consumer-injected `authClient` instead.
 describe('LoginView optional-peer imports (H9 regression guard)', () => {
   const path = fileURLToPath(
-    new URL('../../src/components/LoginView.tsx', import.meta.url)
+    new URL('../../src/components/LoginView.base.tsx', import.meta.url)
   )
   const src = readFileSync(path, 'utf8')
 
@@ -47,9 +47,11 @@ describe('LoginViewWrapper stays passkey-free (H9)', () => {
   })
 
   // The opt-in passkey wrapper IS the sanctioned home for the peer import.
-  it('PasskeyLoginView imports the passkey peer (opt-in path)', () => {
-    const src = read('../../src/components/PasskeyLoginView.tsx')
-    expect(/from\s+['"`]@better-auth\/passkey\/client['"`]/.test(src)).toBe(true)
+  it.each(['PasskeyLoginView.tsx', 'PasskeyLoginView.payload4.tsx'])('%s imports the passkey peer (opt-in path)', (file) => {
+    const src = read(`../../src/components/${file}`)
+    expect(src).toMatch(/from '\.\/passkeyAuthClient\.js'/)
     expect(src).toMatch(/authClient=\{/)
+    const client = read('../../src/components/passkeyAuthClient.ts')
+    expect(/from\s+['"`]@better-auth\/passkey\/client['"`]/.test(client)).toBe(true)
   })
 })

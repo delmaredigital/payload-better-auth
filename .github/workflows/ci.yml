@@ -52,10 +52,50 @@ jobs:
       - name: Build
         run: pnpm build
 
-  atomic-postgres:
-    name: Atomic writes (Postgres 17, UUID and serial IDs)
+  # The same source and tests against Payload 4. compat/payload-4 pins the exact
+  # version, so a new beta cannot break a release: update it there deliberately.
+  payload-4:
+    name: Payload 4
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            compat/payload-4/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Payload 4
+        run: pnpm install --frozen-lockfile --ignore-workspace
+        working-directory: compat/payload-4
+
+      - name: Typecheck
+        run: pnpm typecheck:payload-4
+
+      - name: Test
+        run: pnpm test:payload-4
+
+  postgres:
+    name: Postgres 17, UUID and serial IDs (Payload ${{ matrix.payload }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        payload: ['3', '4']
     env:
+      PAYLOAD_MAJOR: ${{ matrix.payload }}
+      PAYLOAD_DISABLE_DEPENDENCY_CHECKER: 'true'
+      POSTGRES_URL: postgres://postgres:postgres@localhost:5432
       ATOMIC_PG_URL: postgres://postgres:postgres@localhost:5432/atomic_test
       PAYLOAD_FORCE_DRIZZLE_PUSH: 'true'
     services:
@@ -77,8 +117,8 @@ jobs:
 
       - name: Require the Postgres connection URL
         run: |
-          if [ -z "${ATOMIC_PG_URL:-}" ]; then
-            echo 'ATOMIC_PG_URL must be set; refusing to skip the integration suite.' >&2
+          if [ -z "${ATOMIC_PG_URL:-}" ] || [ -z "${POSTGRES_URL:-}" ]; then
+            echo 'ATOMIC_PG_URL and POSTGRES_URL must be set; refusing to skip the integration suite.' >&2
             exit 1
           fi
 
@@ -90,21 +130,29 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            compat/payload-4/pnpm-lock.yaml
 
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Test atomic writes against real Postgres
+      - name: Install Payload 4
+        if: matrix.payload == '4'
+        run: pnpm install --frozen-lockfile --ignore-workspace
+        working-directory: compat/payload-4
+
+      - name: Test against real Postgres
         run: |
-          pnpm vitest run tests/adapter/atomicPostgres.int.test.ts --reporter=json --outputFile="$RUNNER_TEMP/atomic-postgres-results.json"
+          pnpm vitest run tests/adapter/atomicPostgres.int.test.ts tests/payload --reporter=json --outputFile="$RUNNER_TEMP/postgres-results.json"
           node --input-type=module <<'NODE'
           import { readFileSync } from 'node:fs'
-          const report = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/atomic-postgres-results.json`, 'utf8'))
+          const report = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/postgres-results.json`, 'utf8'))
           const tests = report.testResults.flatMap(suite => suite.assertionResults)
-          if (report.success !== true || report.numPassedTests < 16 || report.numFailedTests !== 0 ||
-              report.numPendingTests !== 0 || report.numTodoTests !== 0 || tests.length < 16 ||
+          if (report.success !== true || report.numPassedTests < 98 || report.numFailedTests !== 0 ||
+              report.numPendingTests !== 0 || report.numTodoTests !== 0 || tests.length < 98 ||
               tests.some(test => test.status !== 'passed')) {
-            throw new Error('Postgres integration suite must pass at least 16 tests with zero skipped, todo, pending or failed tests')
+            throw new Error('Postgres integration suite must pass at least 98 tests with zero skipped, todo, pending or failed tests')
           }
           console.log(`Verified ${report.numPassedTests} passing Postgres integration tests with zero skipped tests.`)
           NODE

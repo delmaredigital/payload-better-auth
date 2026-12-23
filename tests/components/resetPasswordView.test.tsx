@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { ResetPasswordView } from '../../src/components/auth/ResetPasswordView.js'
+import { onPayload4 } from '../setup/major.js'
 
 // Regression: the view used to re-derive the token from useSearchParams() in
 // the same effect that strips it from the URL. Next mirrors replaceState into
@@ -20,8 +20,15 @@ vi.mock('next/navigation.js', () => ({
   useSearchParams: () => searchParamsRef.current,
 }))
 vi.mock('@payloadcms/ui', () => ({
+  useRouter: () => ({ push, refresh }),
+  useSearchParams: () => searchParamsRef.current,
   useConfig: () => ({ config: { routes: { admin: '/admin', api: '/api' } } }),
 }))
+
+// Each major is tested with its own version.
+const { ResetPasswordView } = onPayload4
+  ? await import('../../src/components/auth/ResetPasswordView.payload4.js')
+  : await import('../../src/components/auth/ResetPasswordView.js')
 
 const INVALID_TOKEN_MESSAGE = /invalid or missing reset token/i
 

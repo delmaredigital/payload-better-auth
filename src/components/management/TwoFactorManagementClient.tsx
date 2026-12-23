@@ -9,6 +9,7 @@ import {
 } from '../../exports/client.js'
 import { useAuthClientBaseURL } from '../useAuthMountPath.js'
 import { extractTotpSecret } from '../../utils/totp.js'
+import { bannerDanger, bannerInfo, buttonDanger, buttonSmall, color, font, radius, space } from '../theme.js'
 
 export type TwoFactorManagementClientProps = {
   /** Optional pre-configured auth client */
@@ -200,7 +201,7 @@ export function TwoFactorManagementClient({
   return (
     <div className="field-type two-factor-management">
       {error && (
-        <Banner type="error">{error}</Banner>
+        <Banner type={bannerDanger}>{error}</Banner>
       )}
 
       {step === 'status' && (
@@ -209,8 +210,8 @@ export function TwoFactorManagementClient({
             {isEnabled ? 'Two-factor authentication is enabled.' : 'Two-factor authentication is not enabled.'}
           </p>
           <Button
-            buttonStyle={isEnabled ? 'error' : 'secondary'}
-            size="small"
+            buttonStyle={isEnabled ? buttonDanger : 'secondary'}
+            size={buttonSmall}
             onClick={isEnabled ? handleDisableClick : handleEnableClick}
             disabled={actionLoading}
           >
@@ -233,20 +234,20 @@ export function TwoFactorManagementClient({
             className="field-type__wrap"
             style={{
               width: '100%',
-              padding: 'var(--base)',
-              background: 'var(--theme-input-bg)',
-              border: '1px solid var(--theme-border-color)',
-              borderRadius: 'var(--style-radius-s)',
-              color: 'var(--theme-text)',
-              fontSize: 'var(--base-body-size)',
-              marginBottom: 'var(--base)',
+              padding: space(),
+              background: color.inputBg,
+              border: `1px solid ${color.inputBorderField}`,
+              borderRadius: radius.small,
+              color: color.text,
+              fontSize: font.body,
+              marginBottom: space(),
               boxSizing: 'border-box',
             }}
           />
-          <div style={{ display: 'flex', gap: 'calc(var(--base) * 0.5)' }}>
+          <div style={{ display: 'flex', gap: space(0.5) }}>
             <Button
               buttonStyle="primary"
-              size="small"
+              size={buttonSmall}
               onClick={handlePasswordContinue}
               disabled={actionLoading || !password}
             >
@@ -256,7 +257,7 @@ export function TwoFactorManagementClient({
             </Button>
             <Button
               buttonStyle="secondary"
-              size="small"
+              size={buttonSmall}
               onClick={() => setStep('status')}
             >
               Cancel
@@ -281,26 +282,26 @@ export function TwoFactorManagementClient({
             marginSize={2}
             title="QR code for authenticator app"
             style={{
-              border: '1px solid var(--theme-border-color)',
-              borderRadius: 'var(--style-radius-s)',
-              marginBottom: 'var(--base)',
+              border: `1px solid ${color.borderField}`,
+              borderRadius: radius.small,
+              marginBottom: space(),
             }}
           />
 
           {secret && (
-            <div style={{ marginBottom: 'calc(var(--base) * 1.5)' }}>
-              <p className="field-description" style={{ marginBottom: 'calc(var(--base) * 0.5)' }}>
+            <div style={{ marginBottom: space(1.5) }}>
+              <p className="field-description" style={{ marginBottom: space(0.5) }}>
                 Or enter manually:
               </p>
               <code
                 style={{
                   display: 'inline-block',
-                  padding: 'calc(var(--base) * 0.5)',
-                  background: 'var(--theme-elevation-100)',
-                  borderRadius: 'var(--style-radius-s)',
+                  padding: space(0.5),
+                  background: color.surfaceRaised[100],
+                  borderRadius: radius.small,
                   fontFamily: 'monospace',
-                  fontSize: 'var(--base-body-size)',
-                  color: 'var(--theme-text)',
+                  fontSize: font.body,
+                  color: color.text,
                 }}
               >
                 {secret}
@@ -321,23 +322,23 @@ export function TwoFactorManagementClient({
               placeholder="000000"
               style={{
                 width: '200px',
-                padding: 'var(--base)',
-                background: 'var(--theme-input-bg)',
-                border: '1px solid var(--theme-border-color)',
-                borderRadius: 'var(--style-radius-s)',
-                color: 'var(--theme-text)',
+                padding: space(),
+                background: color.inputBg,
+                border: `1px solid ${color.inputBorderField}`,
+                borderRadius: radius.small,
+                color: color.text,
                 fontSize: '1.5rem',
                 fontFamily: 'monospace',
                 textAlign: 'center',
                 letterSpacing: '0.5em',
-                marginBottom: 'var(--base)',
+                marginBottom: space(),
                 boxSizing: 'border-box',
               }}
             />
             <br />
             <Button
               buttonStyle="primary"
-              size="small"
+              size={buttonSmall}
               onClick={handleVerify}
               disabled={actionLoading || verificationCode.length !== 6}
             >
@@ -349,17 +350,17 @@ export function TwoFactorManagementClient({
 
       {step === 'backup' && (
         <div>
-          <Banner type="info">
+          <Banner type={bannerInfo}>
             Save these backup codes in a safe place. You can use them to sign in if you lose access to your authenticator app.
           </Banner>
 
           <div
             style={{
-              background: 'var(--theme-elevation-100)',
-              padding: 'var(--base)',
-              borderRadius: 'var(--style-radius-s)',
-              marginTop: 'var(--base)',
-              marginBottom: 'var(--base)',
+              background: color.surfaceRaised[100],
+              padding: space(),
+              borderRadius: radius.small,
+              marginTop: space(),
+              marginBottom: space(),
               fontFamily: 'monospace',
             }}
           >
@@ -367,15 +368,15 @@ export function TwoFactorManagementClient({
               style={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(2, 1fr)',
-                gap: 'calc(var(--base) * 0.5)',
+                gap: space(0.5),
               }}
             >
               {backupCodes.map((code, index) => (
                 <div
                   key={index}
                   style={{
-                    color: 'var(--theme-text)',
-                    padding: 'calc(var(--base) * 0.25)',
+                    color: color.text,
+                    padding: space(0.25),
                   }}
                 >
                   {code}
@@ -384,10 +385,10 @@ export function TwoFactorManagementClient({
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 'calc(var(--base) * 0.5)' }}>
+          <div style={{ display: 'flex', gap: space(0.5) }}>
             <Button
               buttonStyle="secondary"
-              size="small"
+              size={buttonSmall}
               icon={<CopyIcon />}
               onClick={() => navigator.clipboard.writeText(backupCodes.join('\n'))}
             >
@@ -395,7 +396,7 @@ export function TwoFactorManagementClient({
             </Button>
             <Button
               buttonStyle="primary"
-              size="small"
+              size={buttonSmall}
               onClick={handleBackupContinue}
             >
               I've Saved My Codes

@@ -1,15 +1,21 @@
 import { vi } from 'vitest'
 import { render } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { LoginView, type LoginViewProps } from '../../../src/components/LoginView.js'
+import { onPayload4 } from '../../setup/major.js'
+import type { LoginViewProps } from '../../../src/components/LoginView.js'
 
 const push = vi.fn()
 const refresh = vi.fn()
+// One object, as both frameworks' hooks return it: a new one on every render
+// would repeat the session check that LoginView makes on mount.
+const router = { push, refresh }
 
 vi.mock('next/navigation.js', () => ({
-  useRouter: () => ({ push, refresh }),
+  useRouter: () => router,
 }))
 vi.mock('@payloadcms/ui', () => ({
+  useRouter: () => router,
+  useSearchParams: () => new URLSearchParams(),
   useConfig: () => ({ config: { routes: { admin: '/admin', api: '/api' } } }),
 }))
 // Defensive: code paths that build a client shouldn't pull real better-auth internals.
@@ -20,6 +26,11 @@ vi.mock('better-auth/client/plugins', () => ({
   emailOTPClient: () => ({}),
 }))
 vi.mock('@better-auth/passkey/client', () => ({ passkeyClient: () => ({}) }))
+
+// Each major is tested with the version that the plugin injects there.
+const { LoginView } = onPayload4
+  ? await import('../../../src/components/LoginView.payload4.js')
+  : await import('../../../src/components/LoginView.js')
 
 export type FakeClient = ReturnType<typeof makeClient>
 

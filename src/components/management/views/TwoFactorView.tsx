@@ -1,42 +1,10 @@
-import type { AdminViewProps, Locale } from 'payload'
+// @ts-ignore -- only Payload 3 has this entry; see TwoFactorView.payload4.tsx
 import { DefaultTemplate } from '@payloadcms/next/templates'
-import { getVisibleEntities } from '@payloadcms/ui/shared'
-import { TwoFactorManagementClient } from '../TwoFactorManagementClient.js'
+import type { AdminTemplate } from './adminTemplate.js'
+import { renderTwoFactorView, type TwoFactorViewProps } from './TwoFactorView.base.js'
 
-type TwoFactorViewProps = AdminViewProps
-
-/**
- * Two-factor management view for Payload admin panel.
- * Server component that provides the admin layout.
- */
-export async function TwoFactorView({
-  initPageResult,
-  params,
-  searchParams,
-}: TwoFactorViewProps) {
-  const { req } = initPageResult
-  const { payload } = req
-
-  // Await params/searchParams for Next.js 15+ compatibility
-  const resolvedParams = params ? await params : undefined
-  const resolvedSearchParams = searchParams ? await searchParams : undefined
-
-  const visibleEntities = getVisibleEntities({ req })
-
-  return (
-    <DefaultTemplate
-      i18n={req.i18n}
-      locale={req.locale as Locale | undefined}
-      params={resolvedParams}
-      payload={payload}
-      permissions={initPageResult.permissions}
-      searchParams={resolvedSearchParams}
-      user={req.user ?? undefined}
-      visibleEntities={visibleEntities}
-    >
-      <TwoFactorManagementClient />
-    </DefaultTemplate>
-  )
+export async function TwoFactorView(props: TwoFactorViewProps) {
+  return renderTwoFactorView(props, DefaultTemplate as unknown as AdminTemplate)
 }
 
 export default TwoFactorView

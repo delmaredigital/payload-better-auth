@@ -1,5 +1,5 @@
 import type { AdminViewProps } from 'payload'
-import { resolveLoginViewProps } from './LoginViewWrapper.js'
+import { resolveLoginViewProps } from './loginViewProps.js'
 import { PasskeyLoginView } from './PasskeyLoginView.js'
 
 /**

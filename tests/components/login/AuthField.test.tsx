@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { onPayload4 } from '../../setup/major.js'
 import { AuthField } from '../../../src/components/login/AuthField.js'
 
 describe('AuthField', () => {
@@ -68,11 +69,11 @@ describe('AuthField', () => {
     expect((capturedRef as HTMLInputElement | null)?.id).toBe('ref-field')
   })
 
-  it('uses var(--base) as the default wrapper marginBottom', () => {
+  it('uses one spacing unit as the default wrapper marginBottom', () => {
     const { container } = render(
       <AuthField id="x" label="X" type="text" value="" onChange={() => {}} />
     )
-    expect((container.firstChild as HTMLElement).style.marginBottom).toBe('var(--base)')
+    expect((container.firstChild as HTMLElement).style.marginBottom).toBe(onPayload4 ? '1.25rem' : 'var(--base)')
   })
 
   it('honors a custom marginBottom prop on the wrapper div', () => {

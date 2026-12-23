@@ -1,0 +1,20 @@
+{
+  // The same source, typechecked against the copy of Payload 4 in compat/.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": false,
+    "emitDeclarationOnly": false,
+    "noEmit": true,
+    "paths": {
+      "react": ["./node_modules/@types/react"],
+      "drizzle-orm": ["./compat/payload-4/node_modules/drizzle-orm"],
+      "drizzle-orm/*": ["./compat/payload-4/node_modules/drizzle-orm/*"],
+      "payload": ["./compat/payload-4/node_modules/payload"],
+      "@payloadcms/db-postgres": ["./compat/payload-4/node_modules/@payloadcms/db-postgres"],
+      "@payloadcms/ui": ["./compat/payload-4/node_modules/@payloadcms/ui"],
+      "@payloadcms/ui/icons/*": ["./compat/payload-4/node_modules/@payloadcms/ui/dist/icons/*"],
+      "@payloadcms/ui/rsc": ["./compat/payload-4/node_modules/@payloadcms/ui/dist/exports/rsc"],
+      "@payloadcms/ui/shared": ["./compat/payload-4/node_modules/@payloadcms/ui/dist/exports/shared"]
+    }
+  }
+}
