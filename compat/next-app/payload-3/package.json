@@ -29,6 +29,7 @@
       "sharp"
     ],
     "overrides": {
+      "@esbuild-kit/core-utils>esbuild": "^0.25.12",
       "dompurify": "^3.5.0"
     }
   }

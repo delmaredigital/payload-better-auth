@@ -223,6 +223,7 @@
   },
   "pnpm": {
     "overrides": {
+      "@esbuild-kit/core-utils>esbuild": "^0.25.12",
       "dompurify": "^3.5.0",
       "effect@3": "^3.22.1",
       "minimatch@9": "^11.0.8",
