@@ -3,12 +3,13 @@ import type { AdminViewProps, Locale } from 'payload'
 import type { AdminTemplate } from './adminTemplate.js'
 import { getVisibleEntities } from '@payloadcms/ui/shared'
 import { isApiKeyUser } from '../../../utils/access.js'
+import { space } from '../../theme.js'
 
 type SignedInRequest = AdminViewProps['initPageResult']['req'] & {
   user: NonNullable<AdminViewProps['initPageResult']['req']['user']>
 }
 
-const page = { padding: 'var(--gutter-h, 2rem)' }
+const page = { padding: space(2) }
 
 /**
  * Renders one of the security views in Payload's admin template.
