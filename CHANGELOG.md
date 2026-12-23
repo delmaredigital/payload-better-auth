@@ -9,36 +9,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.40.0] - Unreleased
 
-### BREAKING: API keys no longer count as the user they belong to
+### BREAKING, SECURITY: OAuth access tokens and API keys no longer count as the user they belong to
 
-With `apiKey({ enableSessionForAPIKeys: true })`, a request with an API key is signed in as the key's owner. A key limited to `posts:read` that belongs to an admin passed `isAdmin()`, so it could create an admin user, list sessions and create a key with more permissions. Now a key gives only its permissions:
+A request with an OAuth access token, or with an API key when `enableSessionForAPIKeys` is on, is signed in as its owner, and the role helpers looked only at that person. When an admin allowed an app to do no more than `posts:read`, the app's token passed `isAdmin()`: it could list users and sessions, create an admin, change email addresses and delete users. An admin's API key could do the same. For OAuth tokens this was so since 0.6.3, on sites that use `@better-auth/oauth-provider` and issue JWT access tokens for their own address (with Better Auth's default issuer, since 0.6.6).
 
-- `isAdmin`, `isAdminField`, `isAdminOrSelf`, `canUpdateOwnFields`, `hasAdminRoles`, `isAuthenticated`, `isAuthenticatedField`, `hasRole`, `hasRoleField`, `requireAllRoles`, `hasAnyRole` and `hasAllRoles` refuse a request made with an API key.
-- The generated auth collections refuse API keys.
-- Every Better Auth endpoint except `GET /get-session` answers 403 to an API key, including those that create, change, list and delete keys.
-- `getServerSession()` and `getServerUser()` return `null` for a request made with an API key.
+Now both do what their scopes or permissions name, and nothing else:
 
-**What to do.** If you use API keys with Payload's API, give each collection a rule that names the permission, such as `requirePermission('posts', 'write')` or `allowSessionOrPermission('posts', 'read')`. Where a key should keep all of its owner's rights, pass `allowApiKeys: true` to that helper: `isAdmin({ allowApiKeys: true })`, `hasRole(['editor'], { allowApiKeys: true })`. In your own rules, `isApiKeyUser(req.user)` tells you whether a key was used: `req.user.role === 'admin'` alone still lets keys in, and so does a collection without rules. If you don't set `enableSessionForAPIKeys`, nothing changes for your keys.
+- `isAdmin`, `isAdminField`, `isAdminOrSelf`, `canUpdateOwnFields`, `hasAdminRoles`, `isAuthenticated`, `isAuthenticatedField`, `hasRole`, `hasRoleField`, `requireAllRoles`, `hasAnyRole` and `hasAllRoles` refuse them.
+- The generated auth collections and the security pages in the admin panel refuse them.
+- Every Better Auth endpoint except `GET /get-session` answers 403 to an API key. OAuth tokens were never accepted there, apart from the endpoints that are part of OAuth, such as userinfo, which work as before.
+- `getServerSession()` and `getServerUser()` return `null` for them.
+- `requirePermission()` and the other permission helpers now read OAuth scopes too: `posts:read` works the same in a key and in a token. A token never gets more than its owner: `requirePermission()` accepts it only from someone who may manage API keys, and `allowSessionOrPermission()` from everyone.
+- A token that an app got for itself, without a person, signs nobody in.
+
+**What to do.**
+
+1. If your site is an OAuth provider, look for users, roles and email addresses that apps may have changed.
+2. If you use tokens or keys with Payload's API, give each collection a rule that names the permission, such as `requirePermission('posts', 'write')` or `allowSessionOrPermission('posts', 'read')`.
+3. Where one of them should act with its owner's role, pass `allowTokens` to that helper. Name the permission it must have, `hasRole(['editor'], { allowTokens: 'posts:write' })`, or pass `true` to accept any.
+4. In your own rules, ask `isSessionUser(req.user)`. `req.user.role === 'admin'` alone still lets tokens and keys in, and so does a collection without rules.
+
+If you are no OAuth provider and don't set `enableSessionForAPIKeys`, nothing changes for you.
 
 ### Security
 
-- **Check your users collection.** The quick start showed one without `create`, `update` and `delete` rules, and Payload opens an operation without a rule to every signed-in user. Anyone could give themselves the admin role through Payload's API. Copy the rules from the [quick start](https://plugins.delmaredigital.com/docs/better-auth/quick-start#step-2-users-collection), then check who has the admin role. The plugin now warns at every start when a rule is missing, or when `isAdminOrSelf()` or `isAuthenticated()` lets people change a role field that has no `access.update`.
+- **Check your users collection.** The quick start showed one without `create`, `update` and `delete` rules, and Payload opens an operation without a rule to every signed-in user. Anyone could give themselves the admin role through Payload's API. Copy the rules from the [quick start](https://plugins.delmaredigital.com/docs/better-auth/quick-start#step-2-users-collection), then check who has the admin role. The plugin now tries the rules at every start, after all other plugins have run, and warns when an ordinary user could change their own role, or change, delete or add other users.
 - When several people sign up at the same moment on an empty Postgres database, only one becomes an admin. Before, each of them could.
-- The `access` option of `betterAuthCollections()` is merged over the defaults. Before, it replaced them, and an operation you left out was open to every signed-in user.
-- People can't change fields that Better Auth controls on their own record through Payload, such as `twoFactorEnabled` and `banned`. Admins still can.
+- An operation you leave out of the `access` option of `betterAuthCollections()` is now for admins. Before, it was open to every signed-in user.
+- People can't change fields with `input: false` on their own record through Payload. That includes `twoFactorEnabled`, `banned` and **your own `additionalFields` with `input: false`**, whatever your `access.update` allows. Better Auth already refused this. The request fails with a 403 that names the field. Admins still can. If people should edit a field of yours, remove its `input: false`.
+- `requireAllPermissions([])` lets nobody in. Before, it let in any request that carried something in place of a key.
 - The API keys page in the admin panel is only for people with access to the admin panel. Before, anyone who opened its address saw the names of your collections, signed out or not. `TwoFactorView` and `PasskeysView`, for sites that add them as admin views, had the same problem. They now refuse signed-out visitors and API keys, and show people without access to the admin panel only their own settings.
 
 ### Fixed
 
-- **Deleting a user now deletes everything that belongs to them, or nothing.** The plugin deletes their sessions, accounts, two-factor secrets, passkeys, memberships, invitations, OAuth tokens and API keys. This applies to Payload and to Better Auth. Before, a user with two-factor sign-in could not be deleted, and on SQLite the failed attempt removed their sessions and accounts. Remove your own cleanup of these collections from `deleteUser.beforeDelete`.
-- If something else still refers to the user and your database runs without transactions, as SQLite does by default, the plugin refuses before it deletes anything.
+- **Deleting a user now deletes everything that belongs to them, or nothing.** The plugin deletes their sessions, accounts, two-factor secrets, passkeys, memberships, OAuth tokens and API keys in one step with the user, for Payload, in bulk requests too, and for Better Auth. Before, a user with two-factor sign-in could not be deleted, and on SQLite the failed attempt removed their sessions and accounts. Remove your own cleanup of these collections from `deleteUser.beforeDelete`. Two exceptions are [in the docs](https://plugins.delmaredigital.com/docs/better-auth/guides/plugin-compatibility#cascade-delete): your own hooks on these collections on a database without transactions, and MongoDB without transactions.
+- Invitations that a deleted user sent stay with their organization, under the name of an owner or another member. They go only when nobody else is left in it.
+- If something else still needs the user, such as an article with a required author, the plugin refuses with a 409 that names the table, on every SQL database.
+- `POST /api/auth/api-key/create` passes `configId` on to Better Auth, and `organizationId` for keys that belong to an organization. Before, every key got the default configuration.
 - The plugin stops with a clear message, before it connects to the database, when it loaded another major version of Payload than your site, as can happen in an npm workspace with both.
 
 ### Added
 
 - **Payload 4 support, in the same package.** The plugin now runs on Payload 3.95.0 or later 3.x and on Payload 4.0.0-beta.15 or later, so the separate `next` release line ends. Access control, sessions, API keys, two-factor sign-in, passkeys and the database adapter are tested with the same suites on both.
 - Seven entry points for Payload 4, each named after the one it stands in for: `/components/payload-4`, `/components/auth/payload-4`, `/components/twoFactor/payload-4`, `/components/login-passkey/payload-4`, `/rsc/payload-4`, `/rsc/passkey/payload-4` and `/rsc/api-key/payload-4`. The plugin picks the right ones for the components it adds itself.
-- `isApiKeyUser()`, and `allowApiKeys` on the access and session helpers.
+- `isSessionUser()`, and `allowTokens` on the access and session helpers.
 - `organizationApiKeyConfigs` on `betterAuthCollections()`. You need it only if some of your API keys belong to organizations and your IDs are numbers: a user and an organization can then have the same ID, and deleting that user stops with an error until you name the key configurations that belong to organizations.
 
 ### Changed
@@ -47,9 +61,9 @@ With `apiKey({ enableSessionForAPIKeys: true })`, a request with an API key is s
 
 ### Upgrading
 
-- **On Payload 3**, read the API key and security changes above. There is no database migration, and the exports, options and looks stay the same.
+- **On Payload 3**, read the breaking and security changes above. There is no database migration, and the exports, options and looks stay the same.
 - **On the `next` release line (0.40.0-next.x)**, upgrade Payload to beta.15 first, then:
-  1. Read the API key and security changes above, then run `payload generate:importmap`. The paths of the plugin's own components changed.
+  1. Read the breaking and security changes above, then run `payload generate:importmap`. The paths of the plugin's own components changed.
   2. Add `/payload-4` to any import or component path of yours that uses `/rsc`, `/rsc/passkey` or `/rsc/api-key`.
   3. Only if you run without Next.js, do the same for `/components`, `/components/auth`, `/components/twoFactor` and `/components/login-passkey`.
 

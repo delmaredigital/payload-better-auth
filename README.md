@@ -12,7 +12,7 @@ Better Auth adapter and plugins for Payload CMS. Enables seamless integration be
 
 **Documentation:** [plugins.delmaredigital.com/docs/better-auth](https://plugins.delmaredigital.com/docs/better-auth) · [Overview](https://plugins.delmaredigital.com/better-auth)
 
-> ⚠️ **Upgrading to 0.40?** If your users collection has no `create`, `update` and `delete` rules, as in this README before 0.40, any signed-in user can make themselves an admin. Add [the rules below](#2-users-collection) and check who has the admin role. Also, `isAdmin()` and the other role helpers now refuse API keys. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-40)
+> ⚠️ **Upgrading to 0.40?** If your users collection has no `create`, `update` and `delete` rules, as in this README before 0.40, any signed-in user can make themselves an admin. Add [the rules below](#2-users-collection) and check who has the admin role. Also, `isAdmin()` and the other role helpers now refuse OAuth access tokens and API keys, which used to act with all rights of their owner. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-40)
 
 > ⚠️ **Upgrading to 0.15?** Upgrade Payload and your matching database adapter to 3.95.0 or later 3.x first. Earlier SQL adapters can report a failed commit as a successful save. Check your Node, Next.js and React versions before installing. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-15)
 
@@ -116,8 +116,8 @@ export const Users: CollectionConfig = {
 ```
 
 People can change their own name, and admins can change everything. Sign-up goes
-through Better Auth and does not need `create`. These helpers refuse API keys; to
-let keys in, see the [API keys guide](https://plugins.delmaredigital.com/docs/better-auth/guides/api-keys).
+through Better Auth and does not need `create`. These helpers refuse API keys
+and OAuth access tokens; to let them in, see the [API keys guide](https://plugins.delmaredigital.com/docs/better-auth/guides/api-keys).
 
 Every `additionalFields` entry needs a matching field here. Scalars map to the
 obvious Payload type; an array-typed one (`string[]` / `number[]`) needs a field

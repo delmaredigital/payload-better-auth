@@ -85,7 +85,6 @@ export {
   getRoleField,
   normalizeRoles,
   hasAnyRole,
-  isApiKeyUser,
   hasAllRoles,
   hasAdminRoles,
   isAdmin,
@@ -98,8 +97,9 @@ export {
   hasRoleField,
   requireAllRoles,
 } from './utils/access.js'
+export { isSessionUser } from './utils/credential.js'
 export type {
-  ApiKeyOptIn,
+  TokenOptIn,
   RoleAccessOptions,
   RoleCheckConfig,
   SelfAccessConfig,

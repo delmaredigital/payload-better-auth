@@ -14,12 +14,14 @@ import type {
   CollectionAfterChangeHook,
   PayloadRequest,
 } from 'payload'
+import { APIError } from 'payload'
 import { sql } from 'drizzle-orm'
 import type { BetterAuthOptions } from 'better-auth'
 import { getAuthTables } from 'better-auth/db'
 import type { FirstUserAdminOptions } from '../utils/firstUserAdmin.js'
-import { isAdmin, isAdminField, isApiKeyUser, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
-import { deleteUserRecords, userRecords, type DeleteUserOptions } from './deleteUser.js'
+import { isAdmin, isAdminField, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
+import { isSessionUser } from '../utils/credential.js'
+import { checkBeforeDelete, deleteRecordsWithUsers, userRecords, type DeleteUserOptions } from './deleteUser.js'
 import { postgresTransaction } from './transaction.js'
 
 export type { FirstUserAdminOptions }
@@ -46,8 +48,8 @@ export type BetterAuthCollectionsOptions = {
   /**
    * Custom access control for generated collections.
    * By default, only admins can read/delete, and create/update are disabled.
-   * An operation you leave out keeps its default. Requests made with an API key
-   * are refused whatever the rules say; `customizeCollection` has the last word.
+   * An operation you leave out is for administrators. API keys and OAuth tokens are
+   * refused whatever the rules say; `customizeCollection` has the last word.
    */
   access?: CollectionConfig['access']
 
@@ -445,13 +447,13 @@ function injectFirstUserAdminHook(
   }
 }
 
-/** After the site's own hooks: they may still refuse, or clean up what stands in the way. */
+/** After the site's own hooks: they may still clean up what stands in the way. */
 function injectDeleteHook(collection: CollectionConfig, options: DeleteUserOptions): CollectionConfig {
   return {
     ...collection,
     hooks: {
       ...collection.hooks,
-      beforeDelete: [...(collection.hooks?.beforeDelete ?? []), deleteUserRecords(options)],
+      beforeDelete: [...(collection.hooks?.beforeDelete ?? []), checkBeforeDelete(options)],
     },
   }
 }
@@ -662,7 +664,7 @@ function generateCollection(
       group: adminGroup,
       description: `Auto-generated from Better Auth schema (${modelKey})`,
     },
-    access: refuseApiKeys(withDefaults(customAccess, defaultAccess)),
+    access: refuseTokens(customAccess ? withDefaults(customAccess) : defaultAccess),
     fields,
     ...(indexes.length > 0 && { indexes }),
     timestamps: true,
@@ -684,19 +686,23 @@ function generateCollection(
 
 type CollectionAccess = NonNullable<CollectionConfig['access']>
 
-/** Payload opens an operation without a rule to every signed-in user, which these collections can't afford. */
-function withDefaults(access: CollectionAccess | undefined, defaults: CollectionAccess): CollectionAccess {
-  const given = Object.entries(access ?? {}).filter(([, rule]) => rule !== undefined)
-  return { ...defaults, ...Object.fromEntries(given) }
+/**
+ * Payload opens an operation without a rule to every signed-in user, which these
+ * collections can't afford. A site with rules of its own keeps what its administrators
+ * could do there.
+ */
+function withDefaults(access: CollectionAccess): CollectionAccess {
+  const given = Object.entries(access).filter(([, rule]) => rule !== undefined)
+  return { read: isAdmin(), create: isAdmin(), update: isAdmin(), delete: isAdmin(), ...Object.fromEntries(given) }
 }
 
-/** No API key reads or changes sessions, accounts or keys, whoever owns it and whatever its permissions name. */
-function refuseApiKeys(access: CollectionAccess): CollectionAccess {
+/** No API key or OAuth token reads or changes sessions, accounts or keys, whoever owns it and whatever its scopes name. */
+function refuseTokens(access: CollectionAccess): CollectionAccess {
   type Rule = (args: { req: PayloadRequest }) => unknown
   return Object.fromEntries(
     Object.entries(access as Record<string, Rule>).map(([operation, rule]) => [
       operation,
-      (args: { req: PayloadRequest }) => (isApiKeyUser(args.req.user) ? false : rule(args)),
+      (args: { req: PayloadRequest }) => (args.req.user && !isSessionUser(args.req.user) ? false : rule(args)),
     ])
   )
 }
@@ -847,10 +853,31 @@ function withRoleFieldSaveToJWT(fields: Field[], roleField: string): Field[] {
  * Better Auth marks what people may not set themselves with `input: false`: whether their
  * second factor is on, whether they are banned. A collection that lets people update
  * their own record must not let them switch those either.
+ *
+ * Payload leaves a refused field out and saves the rest. So that nobody takes that for a
+ * success, a request that would have changed one fails.
  */
-function notOnOwnRecord(adminRoles: string[]): FieldAccess {
+function notOnOwnRecord(name: string, adminRoles: string[]): FieldAccess {
   const isAdministrator = isAdminField({ adminRoles })
-  return (args) => String(args.req.user?.id) !== String(args.id) || isAdministrator(args)
+  return (args) => {
+    if (String(args.req.user?.id) !== String(args.id) || isAdministrator(args)) return true
+    const { doc, siblingData } = args as { doc?: Record<string, unknown>; siblingData?: Record<string, unknown> }
+    const sent = siblingData?.[name]
+    if (doc && sent !== undefined && !sameValue(sent, doc[name])) {
+      throw new APIError(`You can't change "${name}" on your own account.`, 403, undefined, true)
+    }
+    return false
+  }
+}
+
+/** A form sends every field along, unchanged ones too, and dates and empty values in another shape than they are stored. */
+function sameValue(sent: unknown, stored: unknown): boolean {
+  const plain = (value: unknown) => {
+    if (value === undefined || value === null || value === '') return null
+    const time = value instanceof Date ? value.getTime() : typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) ? Date.parse(value) : NaN
+    return Number.isNaN(time) ? value : time
+  }
+  return JSON.stringify(plain(sent)) === JSON.stringify(plain(stored))
 }
 
 /**
@@ -931,7 +958,7 @@ export function augmentCollectionWithMissingFields(
           description: `Auto-added by Better Auth (${fieldKey})`,
           ...(isReadOnly && { readOnly: true }),
         },
-        ...(modelKey === 'user' && fieldDef.input === false && { access: { update: notOnOwnRecord(adminRoles) } }),
+        ...(modelKey === 'user' && fieldDef.input === false && { access: { update: notOnOwnRecord(payloadFieldName, adminRoles) } }),
         ...(saveToJWT !== undefined && { saveToJWT }),
       }
 
@@ -1073,7 +1100,7 @@ export function betterAuthCollections(
 
     const slugOf = (modelName: string) => (usePlural ? pluralize(modelName) : modelName)
     const deleteOptions: DeleteUserOptions = {
-      records: userRecords(tables, slugOf),
+      ...userRecords(tables, slugOf),
       apiKeys: tables.apikey && {
         collection: slugOf(tables.apikey.modelName ?? 'apikey'),
         organizations: tables.organization && slugOf(tables.organization.modelName ?? 'organization'),
@@ -1180,6 +1207,7 @@ export function betterAuthCollections(
 
     return {
       ...incomingConfig,
+      ...(incomingConfig.db && { db: deleteRecordsWithUsers(incomingConfig.db, usersSlug, deleteOptions) }),
       collections: [...finalCollections, ...generatedCollections],
       // Publish the role field so the main plugin, the login view and the access
       // helpers read the same name at runtime.

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { AdminViewProps, Locale } from 'payload'
 import type { AdminTemplate } from './adminTemplate.js'
 import { getVisibleEntities } from '@payloadcms/ui/shared'
-import { isApiKeyUser } from '../../../utils/access.js'
+import { isSessionUser } from '../../../utils/credential.js'
 import { space } from '../../theme.js'
 
 type SignedInRequest = AdminViewProps['initPageResult']['req'] & {
@@ -15,7 +15,7 @@ const page = { padding: space(2) }
  * Renders one of the security views in Payload's admin template.
  *
  * Payload shows custom views to anyone, signed in or not, and the template names your
- * collections. So signed-out visitors and API keys are refused. Someone without access
+ * collections. So signed-out visitors, API keys and OAuth tokens are refused. Someone without access
  * to the admin panel gets the view without the template if it only manages their own
  * account (`ownAccount`), and is refused otherwise.
  */
@@ -29,7 +29,7 @@ export async function renderSecurityView(
   const { payload, user } = req
   const canAccessAdmin = Boolean(permissions?.canAccessAdmin)
 
-  if (!user || isApiKeyUser(user) || !(canAccessAdmin || ownAccount)) {
+  if (!user || !isSessionUser(user) || !(canAccessAdmin || ownAccount)) {
     const { admin: { routes }, routes: { admin } } = payload.config
     return (
       <main style={page}>

@@ -2,12 +2,12 @@ import type { Access, FieldAccess, PayloadRequest } from 'payload'
 import { describe, expect, it } from 'vitest'
 import {
   canUpdateOwnFields, hasAdminRoles, hasAllRoles, hasAnyRole, hasRole, hasRoleField, isAdmin, isAdminField, isAdminOrSelf,
-  isApiKeyUser, isAuthenticated, isAuthenticatedField, requireAllRoles,
+  isAuthenticated, isAuthenticatedField, isSessionUser, requireAllRoles,
 } from '../../src/index.js'
 import { isApiKeyRequest, scopesAreUnknown, unknownScopes } from '../../src/utils/apiKeyRequest.js'
 
 const person = { id: 1, role: 'admin' }
-const helpers: Record<string, (options?: { allowApiKeys?: boolean }) => Access | FieldAccess> = {
+const helpers: Record<string, (options?: { allowTokens?: boolean | string }) => Access | FieldAccess> = {
   hasAdminRoles, isAdmin, isAdminField, isAdminOrSelf, canUpdateOwnFields, isAuthenticated, isAuthenticatedField,
   hasRole: (options) => hasRole(['admin'], options),
   hasRoleField: (options) => hasRoleField(['admin'], options),
@@ -15,18 +15,25 @@ const helpers: Record<string, (options?: { allowApiKeys?: boolean }) => Access |
 }
 
 describe.each(Object.entries(helpers))('%s', (_name, helper) => {
-  const ask = (user: object, options?: { allowApiKeys?: boolean }) =>
+  const ask = (user: object, options?: { allowTokens?: boolean | string }) =>
     helper(options)({ req: { user } as unknown as PayloadRequest, id: 1, data: { name: 'x' } } as never)
 
-  it.each([[['posts:read']], [[]]])('refuses the API key of an administrator (%j)', async (apiKeyScopes) => {
-    expect(await ask({ ...person, apiKeyScopes })).toBe(false)
-    expect(await ask({ ...person, role: 'user', apiKeyScopes })).toBe(false)
-    expect(await ask({ ...person, apiKeyScopes }, { allowApiKeys: false })).toBe(false)
+  const kinds = ['apiKeyScopes', 'oauthScopes']
+
+  it.each(kinds)('refuses an administrator who only sent %s', async (kind) => {
+    for (const scopes of [['posts:read'], []]) {
+      expect(await ask({ ...person, [kind]: scopes })).toBe(false)
+      expect(await ask({ ...person, role: 'user', [kind]: scopes })).toBe(false)
+      expect(await ask({ ...person, [kind]: scopes }, { allowTokens: false })).toBe(false)
+    }
   })
 
-  it('lets a session through, and a key when told to', async () => {
+  it.each(kinds)('lets a session through, and %s when told to', async (kind) => {
     expect(await ask(person)).toBe(true)
-    expect(await ask({ ...person, apiKeyScopes: ['posts:read'] }, { allowApiKeys: true })).toBe(true)
+    const user = { ...person, [kind]: ['posts:create', 'pages:read'] }
+    expect(await ask(user, { allowTokens: true })).toBe(true)
+    expect(await ask(user, { allowTokens: 'posts:write' })).toBe(true)
+    for (const other of ['pages:write', 'posts:read', 'posts', ':', '']) expect(await ask(user, { allowTokens: other })).toBe(false)
   })
 })
 
@@ -36,9 +43,9 @@ describe('the plain role checks', () => {
   it('find no roles on a user an API key stands in for', () => {
     expect(hasAnyRole(key, ['admin'], 'roles')).toBe(false)
     expect(hasAllRoles(key, ['admin'], 'roles')).toBe(false)
-    expect(hasAnyRole(key, ['admin'], { roleField: 'roles', allowApiKeys: true })).toBe(true)
+    expect(hasAnyRole(key, ['admin'], { roleField: 'roles', allowTokens: true })).toBe(true)
     expect(hasAllRoles({ roles: ['admin'] }, ['admin'], { roleField: 'roles' })).toBe(true)
-    expect([isApiKeyUser(key), isApiKeyUser(person), isApiKeyUser(null)]).toEqual([true, false, false])
+    expect([isSessionUser(key), isSessionUser({ oauthScopes: [] }), isSessionUser(person), isSessionUser(null)]).toEqual([false, false, true, false])
   })
 
   it('keep taking the role field as a string', async () => {

@@ -1,6 +1,6 @@
-import type { CollectionConfig, Config, Field } from 'payload'
+import type { BasePayload, Config } from 'payload'
 import * as payloadExports from 'payload'
-import { getRoleField, opensToMembers } from '../utils/access.js'
+import { getRoleField } from '../utils/access.js'
 
 /** The Payload this plugin loaded. Payload 3 has `createLocalReq`, which Payload 4 dropped. */
 export const payloadMajor = 'createLocalReq' in payloadExports ? 3 : 4
@@ -34,59 +34,68 @@ export function refuseAnotherPayload(config: Config): Config {
   }
 }
 
-function findField(fields: Field[], name: string): Field | undefined {
-  for (const field of fields) {
-    if ('name' in field && field.name === name) return field
-    const inner = field.type === 'row' || field.type === 'collapsible'
-      ? field.fields
-      : field.type === 'tabs' ? field.tabs.flatMap((tab) => ('name' in tab && tab.name ? [] : tab.fields)) : []
-    const found = findField(inner, name)
-    if (found) return found
-  }
-  return undefined
-}
-
-const usesBetterAuth = ({ auth }: CollectionConfig) =>
-  typeof auth === 'object' && auth.strategies?.some(({ name }) => name === 'better-auth')
+type Rule = (args: Record<string, unknown>) => unknown
 
 /**
  * Payload opens an operation without a rule to every signed-in user. On the users
  * collection that lets anyone make themselves an admin with one request, so say so at
  * every start. It is a warning: stopping would take down sites that already run.
  *
- * It only reports what it can be sure of: a missing rule, and our own helpers that let
- * people change every field of their record. A rule of the site's own is not judged.
+ * It asks the rules themselves, on behalf of a made-up member, once every plugin has had
+ * its say. So it sees missing rules, the site's own and wrapped ones alike. It can't see
+ * hooks, and a rule that fails for the made-up member isn't judged.
  */
-export function warnAboutOpenUsers(config: Config): void {
-  for (const collection of (config.collections ?? []).filter(usesBetterAuth)) {
-    const { access = {}, slug } = collection
-    const problems: string[] = []
+export async function warnAboutOpenUsers(payload: BasePayload): Promise<void> {
+  for (const { access, auth, flattenedFields, slug } of payload.config.collections) {
+    if (!auth.strategies?.some(({ name }) => name === 'better-auth')) continue
 
-    const open = (['create', 'update', 'delete'] as const).filter((operation) => !access[operation])
-    if (open.length > 0) {
-      problems.push(
-        `It has no rule for ${open.map((operation) => `\`access.${operation}\``).join(', ')}, so Payload lets every ` +
-        `signed-in user ${open.join(' and ')} any user${open.includes('delete') && open.length === 1 ? '' : ', roles included'}.`
-      )
+    const roleField = getRoleField(payload.config)
+    const role = flattenedFields.find(({ name }) => name === roleField) as
+      { access?: { update?: Rule }; defaultValue?: unknown; hasMany?: boolean } | undefined
+    const [self, other] = payload.db.defaultIDType === 'number'
+      ? [2147483646, 2147483647]
+      : ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
+    const lowest = typeof role?.defaultValue === 'string' ? role.defaultValue : 'user'
+    const member = { id: self, collection: slug, email: 'member@example.invalid', [roleField]: role?.hasMany ? [lowest] : lowest }
+
+    const ask = async (rule: unknown, user: object | null, args: Record<string, unknown>) => {
+      // How Payload 3 treats a rule that was set to `undefined`.
+      if (!rule) return Boolean(user)
+      const req = { user, payload, payloadAPI: 'REST', headers: new Headers(), context: {}, query: {}, t: (key: string) => key }
+      try {
+        return await (rule as Rule)({ req, ...args })
+      } catch {
+        return undefined
+      }
     }
 
-    const roleField = getRoleField(config)
-    const role = findField(collection.fields, roleField)
-    if (access.update && opensToMembers.has(access.update) && role && !(role as { access?: { update?: unknown } }).access?.update) {
-      problems.push(
-        `Its \`access.update\` lets people change every field of their own record, and \`${roleField}\` has no \`access.update\` ` +
-        'of its own, so anyone can make themselves an admin.'
-      )
+    const problems: string[] = []
+    const data = { [roleField]: 'admin' }
+    const updatesOwn = await ask(access.update, member, { id: self, data })
+    const updatesOthers = await ask(access.update, member, { id: other, data })
+    const changesRole = role && (!role.access?.update || (await ask(role.access.update, member, {
+      id: self, data, siblingData: data, doc: member,
+    })))
+    if (updatesOwn && changesRole) {
+      problems.push(`\`access.update\` lets any signed-in user change \`${roleField}\` on their own account, so anyone can make themselves an admin.`)
+    }
+    if (updatesOthers === true) problems.push('`access.update` lets any signed-in user change other users.')
+    if ((await ask(access.delete, member, { id: other })) === true) {
+      problems.push('`access.delete` lets any signed-in user delete other users.')
+    }
+    // A rule that lets anonymous visitors in is meant for sign-up. The role guard looks after that one.
+    if ((await ask(access.create, member, { data })) && !(await ask(access.create, null, { data }))) {
+      problems.push('`access.create` lets any signed-in user add users.')
     }
 
     if (problems.length === 0) continue
     console.warn(
       `\n⚠️  [payload-better-auth] SECURITY: the "${slug}" collection is open to every signed-in user.\n` +
       problems.map((problem) => `   ${problem}\n`).join('') +
-      '\n   → Fix, on that collection:\n' +
+      '\n   A missing rule lets every signed-in user in. Fix, on that collection:\n' +
       "       import { canUpdateOwnFields, isAdmin } from '@delmaredigital/payload-better-auth'\n" +
       "       access: { create: isAdmin(), update: canUpdateOwnFields({ allowedFields: ['name'] }), delete: isAdmin(), ... }\n" +
-      `   → Then check who has the admin role. Sign-up through Better Auth keeps working.\n`
+      '   Then check who has the admin role. Sign-up through Better Auth keeps working.\n'
     )
   }
 }

@@ -21,9 +21,10 @@ import {
 } from '../utils/detectEnabledPlugins.js'
 import type { ApiKeyPermissionsConfig } from '../types/apiKey.js'
 import { getRoleField, hasAnyRole, normalizeRoles } from '../utils/access.js'
-import { leaveRecordsToHook } from '../adapter/deleteUser.js'
+import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { payloadMajor, refuseAnotherPayload, warnAboutOpenUsers } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
+import { credentialFields } from '../utils/credential.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -267,6 +268,8 @@ type AuthApi = {
       name?: string
       expiresIn?: number
       userId: string
+      configId?: string
+      organizationId?: string
       prefix?: string
       metadata?: Record<string, unknown>
       permissions?: Record<string, string[]>
@@ -363,6 +366,9 @@ async function handleApiKeyCreate(
       body: {
         name: body.name as string | undefined,
         userId: session.user.id,
+        configId: body.configId as string | undefined,
+        // For a configuration whose keys belong to organizations.
+        organizationId: organizationId ? String(organizationId) : undefined,
         expiresIn: body.expiresIn as number | undefined,
         prefix: body.prefix as string | undefined,
         permissions: permissions && Object.keys(permissions).length > 0 ? permissions : undefined,
@@ -908,7 +914,6 @@ export function createBetterAuthPlugin(
   apiKeyPermissionsConfig = options.admin?.apiKey
 
   return (siteConfig) => {
-    warnAboutOpenUsers(siteConfig)
     const incomingConfig = refuseAnotherPayload(siteConfig)
 
     // Inject admin components if enabled
@@ -931,6 +936,8 @@ export function createBetterAuthPlugin(
         betterAuth: {
           ...(config.custom?.betterAuth as Record<string, unknown> | undefined),
           authBasePath,
+          // `requirePermission` reads it for OAuth tokens.
+          apiKeyRole: options.admin?.apiKey?.requiredRole ?? options.admin?.login?.requiredRole ?? 'admin',
         },
       },
       admin: {
@@ -969,6 +976,9 @@ export function createBetterAuthPlugin(
           return
         }
 
+        // Not awaited: a rule that hangs must not keep the site from starting.
+        void warnAboutOpenUsers(payload).catch(() => {})
+
         // Create an auth instance bound to THIS payload. Do NOT reuse a
         // module-level singleton across instances: a second Payload instance
         // (monorepo dev server, multi-tenant, parallel tests) would otherwise be
@@ -981,7 +991,7 @@ export function createBetterAuthPlugin(
           console.error('[better-auth] Failed to create auth:', error)
           throw error
         }
-        leaveRecordsToHook(payload, auth)
+        leaveRecordsToUser(payload, auth)
         authInstance = auth // retained only as an HMR/back-compat reference
 
         // Warn if nextCookies() plugin is detected — it's incompatible with Payload CMS.
@@ -1240,7 +1250,8 @@ export function betterAuthStrategy(
                 },
               })
 
-              if (jwtPayload?.sub) {
+              // A client that signs in for itself gets a token about itself, not about a user.
+              if (jwtPayload?.sub && jwtPayload.sub !== jwtPayload.azp) {
                 const users = await payload.find({
                   collection: usersCollection,
                   overrideAccess: true,
@@ -1286,7 +1297,7 @@ export function betterAuthStrategy(
                   const oauthUser = {
                     ...userDoc,
                     id: userDoc.id,
-                    oauthScopes,
+                    ...credentialFields({ kind: 'oauthToken', scopes: oauthScopes }),
                     collection: usersCollection,
                     _strategy: 'better-auth' as const,
                     ...(hasOrgMembership ? { activeOrganizationId: oauthOrgId } : {}),
@@ -1474,7 +1485,7 @@ export function betterAuthStrategy(
             ...(organizationRole && { organizationRole }), // Add org role if found
             // API-key scopes, mirroring oauthScopes on the JWT path. `[]` for a key with
             // no permissions; absent entirely for non-API-key requests.
-            ...(apiKeyScopes && { apiKeyScopes }),
+            ...credentialFields(apiKeyScopes ? { kind: 'apiKey', scopes: apiKeyScopes } : { kind: 'session' }),
             collection: usersCollection,
             _strategy: 'better-auth',
           },

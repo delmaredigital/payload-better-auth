@@ -46,6 +46,11 @@ function hasHooks(hooks: unknown, field = false): boolean {
       (Array.isArray(value) ? value.length > 0 : typeof value === 'function'))
 }
 
+/** Would a write straight to the database skip hooks of this collection? */
+export function hasCollectionOrFieldHooks(config: { hooks?: unknown; fields?: unknown; flattenedFields?: unknown }): boolean {
+  return hasHooks(config.hooks) || hasFieldHooks(config.fields) || hasFieldHooks(config.flattenedFields)
+}
+
 /** Payload's to-snake-case 1.x → to-space-case → to-no-case rules, including
  * separator precedence over camel case and splitting consecutive capitals.
  * Keep in sync with @payloadcms/drizzle/createTableName.

@@ -7,7 +7,7 @@
  * @packageDocumentation
  */
 
-import { hookTakesRecords } from './deleteUser.js'
+import { userTakesRecords } from './deleteUser.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   createAdapterFactory,
@@ -946,7 +946,7 @@ export function payloadAdapter({
               debugLog('deleteMany', { collection, model, where })
             }
 
-            if (!scope && hookTakesRecords() && [getCollection('session'), getCollection('account')].includes(collection)) {
+            if (!scope && userTakesRecords() && [getCollection('session'), getCollection('account')].includes(collection)) {
               return 0
             }
 

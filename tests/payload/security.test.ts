@@ -5,7 +5,8 @@
  */
 import { admin as adminPlugin, jwt } from 'better-auth/plugins'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { createSessionHelpers, getServerSession, getServerUser, isAdmin, isAdminOrSelf } from '../../src/index.js'
+import type { CollectionBeforeDeleteHook, Plugin } from 'payload'
+import { allowSessionOrPermission, createSessionHelpers, getServerSession, getServerUser, isAdmin, isAdminOrSelf } from '../../src/index.js'
 import { createPasskeyDevice } from './passkeyDevice.js'
 import { ORIGIN, PASSWORD, startSite, totpCode, type Browser, type IDType } from './site.js'
 
@@ -125,8 +126,8 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
       expect(await getServerSession(site.payload, headers)).toBeNull()
       expect(await getServerUser(site.payload, headers)).toBeNull()
       expect(await createSessionHelpers().getServerUser(site.payload, headers)).toBeNull()
-      expect(await getServerUser(site.payload, headers, { allowApiKeys: true })).toMatchObject({ email: adminUser.email })
-      expect(await createSessionHelpers({ allowApiKeys: true }).getServerUser(site.payload, headers)).toMatchObject({ email: adminUser.email })
+      expect(await getServerUser(site.payload, headers, { allowTokens: true })).toMatchObject({ email: adminUser.email })
+      expect(await createSessionHelpers({ allowTokens: true }).getServerUser(site.payload, headers)).toMatchObject({ email: adminUser.email })
     })
 
     it('does not turn a session into a key', async () => {
@@ -212,10 +213,20 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
     it('does nothing at all when something else needs them', async () => {
       const { browser, user, records, before } = await resident('author')
       const { id } = await site.payload.create({ collection: 'articles', data: { author: idType === 'serial' ? Number(user.id) : user.id }, overrideAccess: true })
+      const reason = /"articles" still has records with a required "author_id"/
       expect((await browser.fetch('/auth/delete-user', { body: { password: PASSWORD } })).status).toBeGreaterThanOrEqual(400)
       expect(await records()).toEqual(before)
-      expect((await admin.fetch(`/users/${user.id}`, { method: 'DELETE' })).status).toBeGreaterThanOrEqual(400)
+      const one = await admin.fetch(`/users/${user.id}`, { method: 'DELETE' })
+      expect(one.status).toBe(409)
+      expect(one.json.errors[0].message).toMatch(reason)
       expect(await records()).toEqual(before)
+
+      // With someone who can go, in one request.
+      const other = await resident('bystander')
+      const both = await admin.fetch(`/users?where[id][in]=${user.id},${other.user.id}`, { method: 'DELETE' })
+      expect(both.json.errors).toEqual([expect.objectContaining({ message: expect.stringMatching(reason) })])
+      expect(await records()).toEqual(before)
+      expect(await other.records()).toEqual(nothing)
       expect((await browser.fetch('/users/me')).json.user.email).toBe(user.email)
 
       await site.payload.delete({ collection: 'articles', id, overrideAccess: true })
@@ -253,6 +264,162 @@ describe('sites that differ', () => {
     expect([await count('users'), await count('sessions'), await count('accounts')]).toEqual([1, 1, 1])
   }, 60_000)
 
+  describe('deletes a user whole or not at all, when it goes wrong late', () => {
+    const ways: Record<string, (admin: Browser, browser: Browser, id: string) => Promise<unknown>> = {
+      'their own request': (_, browser) => browser.fetch('/auth/delete-user', { body: { password: PASSWORD } }),
+      'Better Auth for an administrator': (admin, _, id) => admin.fetch('/auth/admin/remove-user', { body: { userId: String(id) } }),
+      "Payload's API": (admin, _, id) => admin.fetch(`/users/${id}`, { method: 'DELETE' }),
+      "Payload's API in bulk": (admin, _, id) => admin.fetch(`/users?where[id][in]=${id}`, { method: 'DELETE' }),
+    }
+    const lateHook = (hook: CollectionBeforeDeleteHook): Plugin => (config) => ({
+      ...config,
+      collections: config.collections!.map((collection) => collection.slug === 'users'
+        ? { ...collection, hooks: { ...collection.hooks, beforeDelete: [...collection.hooks!.beforeDelete!, hook] } }
+        : collection),
+    })
+    const failures: Record<string, Parameters<typeof startSite>[1]> = {
+      'a hook after ours refuses': { latePlugins: [lateHook(() => { throw new Error('Too late') })] },
+      'something starts to need them': {
+        latePlugins: [lateHook(async ({ id, req }) => { await req.payload.create({ collection: 'articles', data: { author: id }, overrideAccess: true, req }) })],
+      },
+      'a hook on their records refuses': {
+        collections: {
+          customizeCollection: (model, collection) => model === 'apikey'
+            ? { ...collection, hooks: { beforeDelete: [() => { throw new Error('Not this one') }] } }
+            : collection,
+        },
+      },
+    }
+
+    const other = process.env.POSTGRES_URL ? { transactions: false } : { transactions: true }
+    const cases = Object.keys(failures).flatMap((failure) => [[failure, {}], [failure, other]] as const)
+
+    it.each(cases)('%s (%j)', async (failure, database) => {
+      const site = await start('serial', { plugins: [adminPlugin()], ...database, ...failures[failure], collections: { organizationApiKeyConfigs: [], ...failures[failure]!.collections } })
+      const count = counter(site)
+      const admin = site.browser()
+      await admin.signUp('admin')
+      for (const [way, remove] of Object.entries(ways)) {
+        const browser = site.browser()
+        const { id } = await browser.signUp(`user-${Object.keys(ways).indexOf(way)}`)
+        await browser.fetch('/auth/two-factor/enable', { body: { password: PASSWORD } })
+        await site.payload.create({ collection: 'apikeys', data: { key: way, referenceId: String(id), configId: 'default' }, overrideAccess: true })
+        const records = async () => [
+          await count('users', { id: { equals: id } }), await count('sessions', { user: { equals: id } }), await count('accounts', { user: { equals: id } }),
+          await count('twoFactors', { user: { equals: id } }), await count('apikeys', { referenceId: { equals: String(id) } }),
+        ]
+        expect(await records(), way).toEqual([1, 1, 1, 1, 1])
+        await remove(admin, browser, id)
+        expect(await records(), way).toEqual([1, 1, 1, 1, 1])
+        expect((await browser.fetch('/users/me')).json.user?.id, way).toBeDefined()
+      }
+    }, 120_000)
+
+    it('deletes everyone else in the same request', async () => {
+      const site = await start('serial', {
+        collections: { organizationApiKeyConfigs: [] },
+        latePlugins: [lateHook(({ id }) => { if (Number(id) % 2 === 0) throw new Error('Even') })],
+      })
+      const admin = site.browser()
+      await admin.signUp('admin')
+      const people = []
+      for (const name of ['b', 'c', 'd', 'e']) people.push(await site.browser().signUp(name))
+      await admin.fetch(`/users?where[id][in]=${people.map(({ id }) => id).join(',')}`, { method: 'DELETE' })
+      const left = async (collection: string, field: string) =>
+        (await site.payload.find({ collection, depth: 0, sort: field, overrideAccess: true })).docs.map((doc) => Number((doc as Record<string, unknown>)[field]))
+      expect(await left('users', 'id')).toEqual([1, 2, 4])
+      expect(await left('sessions', 'user')).toEqual([1, 2, 4])
+      expect(await left('accounts', 'user')).toEqual([1, 2, 4])
+    }, 60_000)
+  })
+
+  it('leaves invitations to the organization they are for', async () => {
+    const site = await start('serial', { collections: { organizationApiKeyConfigs: [] } })
+    const count = counter(site)
+    const [owner, guest] = [site.browser(), site.browser()]
+    const ownerUser = await owner.signUp('owner')
+    const guestUser = await guest.signUp('guest')
+    const { json: org } = await owner.fetch('/auth/organization/create', { body: { name: 'Org', slug: 'org' } })
+    const { json: own } = await guest.fetch('/auth/organization/create', { body: { name: 'Own', slug: 'own' } })
+    await site.payload.create({
+      collection: 'members', data: { organization: Number(org.id), user: Number(guestUser.id), role: 'admin', createdAt: new Date().toISOString() }, overrideAccess: true,
+    })
+    const friend = site.browser()
+    const friendUser = await friend.signUp('friend')
+    for (const { id: organizationId } of [org, own]) {
+      const { status } = await guest.fetch('/auth/organization/invite-member', { body: { email: friendUser.email, role: 'member', organizationId } })
+      expect(status).toBe(200)
+    }
+    expect((await guest.fetch('/auth/delete-user', { body: { password: PASSWORD } })).status).toBe(200)
+    const { docs } = await site.payload.find({ collection: 'invitations', depth: 0, overrideAccess: true })
+    expect(docs).toEqual([expect.objectContaining({ organization: Number(org.id), inviter: Number(ownerUser.id), status: 'pending' })])
+
+    await site.payload.update({ collection: 'users', id: friendUser.id, data: { emailVerified: true }, overrideAccess: true })
+    expect((await friend.fetch('/auth/organization/accept-invitation', { body: { invitationId: String(docs[0].id) } })).status).toBe(200)
+    expect(await count('members', { user: { equals: friendUser.id } })).toBe(1)
+  }, 60_000)
+
+  it('hands invitations to nobody who is leaving too', async () => {
+    const site = await start('serial', { collections: { organizationApiKeyConfigs: [] } })
+    const admin = site.browser()
+    await admin.signUp('admin')
+    const people = []
+    for (const name of ['owner', 'second', 'third']) people.push(await site.browser().signUp(name))
+    const create = (collection: string, data: object) =>
+      site.payload.create({ collection, data: { createdAt: new Date().toISOString(), ...data } as never, overrideAccess: true })
+    const { id: organization } = await create('organizations', { name: 'Org', slug: 'org' })
+    for (const [index, { id }] of people.entries()) {
+      await create('members', { organization, user: Number(id), role: ['owner', 'admin', 'member'][index] })
+      await create('invitations', { organization, inviter: Number(id), email: `${index}@example.test`, role: 'member', status: 'pending', expiresAt: new Date(Date.now() + 1e8).toISOString() })
+    }
+    const { json } = await admin.fetch(`/users?where[id][in]=${people[0].id},${people[1].id}`, { method: 'DELETE' })
+    expect(json).toMatchObject({ errors: [], docs: [{}, {}] })
+    const { docs } = await site.payload.find({ collection: 'invitations', depth: 0, overrideAccess: true })
+    expect(docs.map((doc) => (doc as unknown as { inviter: number }).inviter)).toEqual([1, 1, 1].map(() => Number(people[2].id)))
+    expect((await admin.fetch(`/users/${people[2].id}`, { method: 'DELETE' })).status).toBe(200)
+    expect(await counter(site)('invitations')).toBe(0)
+  }, 60_000)
+
+  it('keeps the api-key configuration that was asked for', async () => {
+    const site = await start('serial', {
+      apiKeyConfigs: [{ configId: 'default', enableSessionForAPIKeys: true }, { configId: 'partners', defaultPrefix: 'partner_' }, { configId: 'teams', references: 'organization', enableMetadata: true }],
+      collections: { organizationApiKeyConfigs: ['teams'] },
+    })
+    const admin = site.browser()
+    const user = await admin.signUp('admin')
+    await site.browser().signUp('second')
+    const { json: org } = await admin.fetch('/auth/organization/create', { body: { name: 'Org', slug: 'org' } })
+    const create = async (body: object) => (await admin.fetch('/auth/api-key/create', { body: { name: 'key', ...body } })).json
+    expect(await create({})).toMatchObject({ configId: 'default', referenceId: String(user.id) })
+    const partner = await create({ configId: 'partners' })
+    expect(partner).toMatchObject({ configId: 'partners', referenceId: String(user.id) })
+    expect(partner.key).toMatch(/^partner_/)
+    expect(await create({ configId: 'teams', organizationId: org.id })).toMatchObject({ configId: 'teams', referenceId: String(org.id) })
+  }, 60_000)
+
+  it('lets administrators keep editing where a site has its own rules, and a site let keys in', async () => {
+    const site = await start('serial', {
+      collections: {
+        access: { read: ({ req }) => Boolean(req.user) },
+        customizeCollection: (model, collection) => model === 'member'
+          ? { ...collection, access: { ...collection.access, read: allowSessionOrPermission('members', 'read') } }
+          : collection,
+      },
+    })
+    const [admin, member] = [site.browser(), site.browser()]
+    await admin.signUp('admin')
+    await member.signUp('member')
+    const { json: org } = await admin.fetch('/auth/organization/create', { body: { name: 'Org', slug: 'org' } })
+    const rename = (browser: Browser, headers = {}) =>
+      browser.fetch(`/organizations/${org.id}`, { method: 'PATCH', headers, body: { name: 'Renamed' } })
+    expect((await rename(member)).status).toBe(403)
+    const { json: { key } } = await admin.fetch('/auth/api-key/create', { body: { name: 'key', permissions: { members: ['read'], organizations: ['write'] } } })
+    expect((await rename(site.browser(), { 'x-api-key': key })).status).toBe(403)
+    expect((await rename(admin)).status).toBe(200)
+    expect((await site.browser().fetch('/members', { headers: { 'x-api-key': key } })).status).toBe(200)
+    expect((await site.browser().fetch('/organizations', { headers: { 'x-api-key': key } })).status).toBe(403)
+  }, 60_000)
+
   it("asks before it deletes keys that may be an organization's, and leaves those it was told about", async () => {
     const run = async (collections?: { organizationApiKeyConfigs: string[] }) => {
       const site = await start('serial', { collections })
@@ -274,6 +441,7 @@ describe('sites that differ', () => {
   it('keeps the generated collections closed where custom rules leave gaps, and to keys always', async () => {
     const site = await start('serial', {
       plugins: [adminPlugin()],
+      additionalFields: { credits: { type: 'number', input: false, defaultValue: 1 }, since: { type: 'date', input: false, defaultValue: () => new Date() } },
       usersAccess: { read: isAdminOrSelf(), create: isAdmin(), update: isAdminOrSelf(), delete: isAdmin() },
       collections: { access: { read: ({ req }) => Boolean(req.user) } },
     })
@@ -288,7 +456,15 @@ describe('sites that differ', () => {
 
     // Better Auth says people don't set these themselves, so neither does this collection.
     await site.payload.update({ collection: 'users', id: user.id, data: { twoFactorEnabled: true, banned: true }, overrideAccess: true })
-    await member.fetch(`/users/${user.id}`, { method: 'PATCH', body: { twoFactorEnabled: false, banned: false, name: 'Mine' } })
+    const patch = (body: object) => member.fetch(`/users/${user.id}`, { method: 'PATCH', body })
+    for (const change of [{ twoFactorEnabled: false }, { banned: false, name: 'Mine' }, { credits: 5 }]) {
+      const { status, json } = await patch(change)
+      expect(status).toBe(403)
+      expect(json.errors[0].message).toContain(`You can't change "${Object.keys(change)[0]}"`)
+    }
+    // The admin panel sends the whole form.
+    const { json: form } = await member.fetch(`/users/${user.id}`)
+    expect((await patch({ ...form, name: 'Mine' })).status).toBe(200)
     expect(await site.payload.findByID({ collection: 'users', id: user.id, overrideAccess: true }))
       .toMatchObject({ twoFactorEnabled: true, banned: true, name: 'Mine' })
     await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { banned: false } })
