@@ -23,6 +23,8 @@ import type {
 } from 'payload'
 import { APIError as BetterAuthError } from 'better-auth/api'
 import type { getAuthTables } from 'better-auth/db'
+import type { PayloadWithAuth } from '../types/betterAuth.js'
+import { belongToOrganizations } from '../utils/keyOwner.js'
 import { hasCollectionOrFieldHooks, payloadTableName } from './atomic-postgres.js'
 
 type AuthTables = ReturnType<typeof getAuthTables>
@@ -90,8 +92,9 @@ async function changesFor(req: PayloadRequest, users: ID[], { records, apiKeys }
 
 /**
  * An API key names its owner in a plain `referenceId`, a user or an organization depending
- * on the api-key configuration that made it, and the row doesn't say which. With serial
- * ids a user and an organization can share one, so ask instead of deleting a stranger's keys.
+ * on the api-key configuration that made it. With serial ids both can have the same one.
+ * When keys with this id come from a configuration for organizations, ask instead of
+ * deciding whose they are.
  */
 async function refuseSharedKeys(
   req: PayloadRequest,
@@ -100,13 +103,23 @@ async function refuseSharedKeys(
 ): Promise<void> {
   const { payload } = req
   if (organizationConfigs || !organizations || !payload.collections[organizations as CollectionSlug]) return
-  const count = async (slug: string, where: Where) =>
-    (await payload.count({ collection: slug as CollectionSlug, where, overrideAccess: true, req })).totalDocs
-  if ((await count(organizations, { id: { equals: id } })) > 0 && (await count(collection, { referenceId: { equals: String(id) } })) > 0) {
+  const { totalDocs } = await payload.count({ collection: organizations as CollectionSlug, where: { id: { equals: id } }, overrideAccess: true, req })
+  if (totalDocs === 0) return
+  const { docs } = await payload.find({
+    collection: collection as CollectionSlug, where: { referenceId: { equals: String(id) } }, depth: 0, pagination: false, overrideAccess: true, req,
+  })
+  const configs = [...new Set((docs as { configId?: string | null }[]).map(({ configId }) => configId || 'default'))]
+  // Before Payload has started there is nobody to ask, so any key may be an organization's.
+  const { betterAuth } = payload as PayloadWithAuth
+  const shared: string[] = []
+  for (const config of configs) if (!betterAuth || (await belongToOrganizations(betterAuth, config))) shared.push(config)
+  if (shared.length > 0) {
     throw refusal(
-      `[payload-better-auth] User ${id} was not deleted: the API keys of ${id} may belong to the user or to the ` +
-      'organization with the same id. Set `organizationApiKeyConfigs` on betterAuthCollections(): the `configId`s of your ' +
-      "api-key configurations with `references: 'organization'`, or [] when you have none."
+      `[payload-better-auth] User ${id} was not deleted: an organization has the same id, and API keys of the configuration ` +
+      `${shared.map((config) => `'${config}'`).join(', ')} with that id may be the organization's. Tell betterAuthCollections() ` +
+      "which of your api-key configurations have `references: 'organization'`, such as " +
+      `\`organizationApiKeyConfigs: [${shared.map((config) => `'${config}'`).join(', ')}]\`, or \`[]\` when none has. ` +
+      'Then deleting this user leaves the keys of those configurations alone.'
     )
   }
 }

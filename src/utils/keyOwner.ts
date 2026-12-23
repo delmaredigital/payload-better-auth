@@ -11,7 +11,7 @@ const organizationConfigs = new WeakMap<object, Map<string, Promise<boolean>>>()
  * nobody, it refuses before it writes anything, and says whether a user or an organization
  * is missing.
  */
-function belongToOrganizations(auth: unknown, configId: string | null | undefined): Promise<boolean> {
+export function belongToOrganizations(auth: unknown, configId: string | null | undefined): Promise<boolean> {
   type Api = { createApiKey?: (options: { body: { configId?: string } }) => Promise<unknown> }
   const known = organizationConfigs.get(auth as object) ?? new Map<string, Promise<boolean>>()
   organizationConfigs.set(auth as object, known)
