@@ -26,6 +26,7 @@ import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startu
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
 import { isAnyBanned, isBanned, peopleBehind, withoutBannedSession } from '../utils/ban.js'
+import { isPersonsKey, ownerOfKey } from '../utils/keyOwner.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -612,7 +613,7 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
 
       if (viaApiKey && response.ok) {
         const session = (await response.clone().json().catch(() => null)) as Parameters<typeof peopleBehind>[0]
-        if (await isAnyBanned(req.payload, auth, peopleBehind(session))) return Response.json(null)
+        if ((await isAnyBanned(req.payload, auth, peopleBehind(session))) || !(await isPersonsKey(auth, session))) return Response.json(null)
       }
       return response
     } catch (error) {
@@ -1440,6 +1441,9 @@ export function betterAuthStrategy(
             })
             if (apiKeyRows.docs.length > 0) {
               const apiKeyDoc = apiKeyRows.docs[0] as Record<string, unknown>
+              // Better Auth takes a key whose configuration is gone for a person's. It may have
+              // been an organization's, with the same id as this person.
+              if (viaApiKey && (await ownerOfKey(auth, apiKeyDoc)) !== 'person') return { ...(responseHeadersResult ?? {}), user: null }
               // Scopes: always derive (defaults to [] when the key has no permissions).
               apiKeyScopes = apiKeyPermissionsToScopes(apiKeyDoc.permissions)
 
