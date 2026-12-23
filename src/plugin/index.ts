@@ -25,7 +25,7 @@ import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
-import { isAnyBanned, isBanned, peopleBehind, withoutCachedSession } from '../utils/ban.js'
+import { isAnyBanned, isBanned, peopleBehind, withoutBannedSession } from '../utils/ban.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -501,14 +501,6 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         }
       }
 
-      // The request Better Auth gets
-      const headers = await withoutCachedSession(auth, req.headers)
-      const request = new Request(url.toString(), {
-        method: req.method || 'GET',
-        headers,
-        body,
-      })
-
       // Better Auth can be told to accept a trailing slash (`advanced.skipTrailingSlashes`).
       const route = pathname.replace(/\/+$/, '')
 
@@ -520,9 +512,9 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
       const authPath = route.startsWith(`${basePath}/`) ? route.slice(basePath.length) : route
       const readsSession = req.method === 'GET' && authPath === '/get-session'
       const viaApiKey = await isApiKeyRequest(auth, {
-        headers: request.headers,
+        headers: req.headers,
         path: authPath,
-        request,
+        request: new Request(url.toString(), { method: req.method || 'GET', headers: req.headers, body }),
         body: parsedBody,
         query: Object.fromEntries(url.searchParams),
       })
@@ -532,6 +524,14 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
           { status: 403, headers: { 'Content-Type': 'application/json' } }
         )
       }
+
+      // The request Better Auth gets. A key counts its uses, so it is not asked about twice.
+      const headers = viaApiKey || authPath === '/sign-out' ? req.headers : await withoutBannedSession(req.payload, auth, req.headers)
+      const request = new Request(url.toString(), {
+        method: req.method || 'GET',
+        headers,
+        body,
+      })
 
       // Guard API key mutation and list endpoints — require admin role
       const isApiKeyMutation =
@@ -610,8 +610,7 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
 
       const response = await auth.handler(request)
 
-      // A ban ends sessions, but not keys, nor always a copy of a session kept elsewhere.
-      if (readsSession && response.ok) {
+      if (viaApiKey && response.ok) {
         const session = (await response.clone().json().catch(() => null)) as Parameters<typeof peopleBehind>[0]
         if (await isAnyBanned(req.payload, auth, peopleBehind(session))) return Response.json(null)
       }

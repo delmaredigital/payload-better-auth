@@ -21,8 +21,6 @@ import { getAuthTables } from 'better-auth/db'
 import type { FirstUserAdminOptions } from '../utils/firstUserAdmin.js'
 import { isAdmin, isAdminField, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
 import { isSessionUser } from '../utils/credential.js'
-import { banFieldsIn } from '../utils/ban.js'
-import { endSessionsWithBan } from './banUser.js'
 import { checkBeforeDelete, deleteRecordsWithUsers, userRecords, type DeleteUserOptions } from './deleteUser.js'
 import { postgresTransaction } from './transaction.js'
 
@@ -1207,23 +1205,9 @@ export function betterAuthCollections(
       return augmented ?? c
     })
 
-    const banFields = banFieldsIn(tables)
-    const db = incomingConfig.db && banFields
-      ? endSessionsWithBan(incomingConfig.db, {
-          usersSlug,
-          fields: banFields,
-          sessions: tables.session && {
-            collection: slugOf(tables.session.modelName ?? 'session'),
-            token: tables.session.fields.token.fieldName ?? 'token',
-            user: (tables.session.fields.userId.fieldName ?? 'userId').replace(/(_id|Id)$/, ''),
-            impersonatedBy: tables.session.fields.impersonatedBy && (tables.session.fields.impersonatedBy.fieldName ?? 'impersonatedBy'),
-          },
-        })
-      : incomingConfig.db
-
     return {
       ...incomingConfig,
-      ...(db && { db: deleteRecordsWithUsers(db, usersSlug, deleteOptions) }),
+      ...(incomingConfig.db && { db: deleteRecordsWithUsers(incomingConfig.db, usersSlug, deleteOptions) }),
       collections: [...finalCollections, ...generatedCollections],
       // Publish the role field so the main plugin, the login view and the access
       // helpers read the same name at runtime.

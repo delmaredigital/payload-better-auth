@@ -12,31 +12,25 @@ import { getAuthTables } from 'better-auth/db'
 type Options = Parameters<typeof getAuthTables>[0]
 type BanFields = { banned: string; banExpires: string }
 
-/** What the fields are called on a Payload user. `undefined` on a site that can't ban anyone. */
-export function banFieldsIn(tables: ReturnType<typeof getAuthTables>): BanFields | undefined {
-  const { banned, banExpires } = tables.user?.fields ?? {}
-  return banned && { banned: banned.fieldName ?? 'banned', banExpires: banExpires?.fieldName ?? 'banExpires' }
-}
-
 const known = new WeakMap<object, BanFields | undefined>()
 
+/** What the fields are called on a Payload user. `undefined` on a site that can't ban anyone. */
 function banFields(auth: unknown): BanFields | undefined {
   const { options } = (auth ?? {}) as { options?: Options }
   if (!options) return undefined
-  if (!known.has(options)) known.set(options, banFieldsIn(getAuthTables(options)))
+  if (!known.has(options)) {
+    const { banned, banExpires } = getAuthTables(options).user?.fields ?? {}
+    known.set(options, banned && { banned: banned.fieldName ?? 'banned', banExpires: banExpires?.fieldName ?? 'banExpires' })
+  }
   return known.get(options)
 }
 
-/** Better Auth's own rule: a ban can have an end. */
-export function hasBan(user: object, { banned, banExpires }: BanFields): boolean {
-  const { [banned]: isBanned, [banExpires]: ends } = user as Record<string, unknown>
-  return Boolean(isBanned) && !(ends && new Date(ends as string).getTime() < Date.now())
-}
-
-/** Is this user, as Payload has them, banned right now? */
+/** Is this user, as Payload has them, banned right now? Better Auth's own rule: a ban can have an end. */
 export function isBanned(auth: unknown, user: object | null | undefined): boolean {
   const fields = banFields(auth)
-  return Boolean(fields && user && hasBan(user, fields))
+  if (!fields || !user) return false
+  const { [fields.banned]: banned, [fields.banExpires]: ends } = user as Record<string, unknown>
+  return Boolean(banned) && !(ends && new Date(ends as string).getTime() < Date.now())
 }
 
 /** Is one of these people banned right now? Looks them up, unless the site can't ban anyone. */
@@ -60,25 +54,36 @@ export function usersSlug(payload: BasePayload): CollectionSlug {
   return (users?.slug ?? admin?.user ?? 'users') as CollectionSlug
 }
 
-/**
- * With Better Auth's `cookieCache`, the browser's cookie holds a copy of the session, which
- * goes on after a ban has deleted the session. Without that cookie Better Auth asks the
- * database, as it does without the cache. So on a site that can ban people, take it out.
- */
-export async function withoutCachedSession(auth: unknown, headers: Headers): Promise<Headers> {
-  const { $context, options } = (auth ?? {}) as { $context?: Promise<{ authCookies: { sessionData: { name: string } } }>; options?: Options }
-  const cookies = headers.get('cookie')
-  if (!cookies || !$context || !options?.session?.cookieCache?.enabled || !banFields(auth)) return headers
+type SessionReader = {
+  $context: Promise<{ authCookies: Record<'sessionToken' | 'sessionData', { name: string }> }>
+  api: { getSession: (args: { headers: Headers; query: { disableRefresh: true } }) => Promise<Parameters<typeof peopleBehind>[0]> }
+}
 
-  const { name } = (await $context).authCookies.sessionData
+/**
+ * The headers of a request to Better Auth, without the session if that is a banned
+ * person's. Better Auth itself doesn't ask about a ban after someone has signed in. This
+ * way it answers as it does to anyone who isn't signed in, so they can sign in as someone
+ * else, and the session goes on when the ban ends.
+ *
+ * It asks for the session as Better Auth will see it, from the cookie cache if there is one.
+ */
+export async function withoutBannedSession(payload: BasePayload, auth: unknown, headers: Headers): Promise<Headers> {
+  if (!banFields(auth) || !(headers.has('cookie') || headers.has('authorization'))) return headers
+  const { $context, api } = auth as SessionReader
+  const session = await api.getSession({ headers, query: { disableRefresh: true } })
+  if (!(await isAnyBanned(payload, auth, peopleBehind(session)))) return headers
+
+  const { sessionData, sessionToken } = (await $context).authCookies
+  const changed = new Headers(headers)
+  // Better Auth's `bearer()` plugin takes a session from here.
+  changed.delete('authorization')
   // Not parsed and written again: Better Auth has two parsers, which don't agree on which of
   // two cookies with one name counts. Both take names this way, and the rest stays as it was.
-  const kept = cookies.split(';').filter((cookie) => {
-    const cookieName = cookie.split('=')[0].trim()
-    // A long one comes in parts: `name.0`, `name.1`.
-    return cookieName !== name && !cookieName.startsWith(`${name}.`)
+  const kept = (headers.get('cookie') ?? '').split(';').filter((cookie) => {
+    const name = cookie.split('=')[0].trim()
+    // A long cache comes in parts: `name.0`, `name.1`.
+    return name !== sessionToken.name && name !== sessionData.name && !name.startsWith(`${sessionData.name}.`)
   })
-  const changed = new Headers(headers)
   changed.set('cookie', kept.join(';').trim())
   return changed
 }
