@@ -61,15 +61,22 @@ export function usersSlug(payload: BasePayload): CollectionSlug {
 }
 
 /**
- * With Better Auth's `cookieCache`, a session that a ban has ended lives on in the browser's
- * cookie until the cache runs out. Better Auth itself asks the database before it changes a
- * password or email address, makes a key, or acts for an admin. These it doesn't, though
- * they make or change what someone signs in with.
+ * With Better Auth's `cookieCache`, the browser's cookie holds a copy of the session, which
+ * goes on after a ban has deleted the session. Without that cookie Better Auth asks the
+ * database, as it does without the cache. So on a site that can ban people, take it out.
  */
-const TRUSTS_THE_COOKIE = /^\/(admin\/oauth2\/.+|oauth2\/((create|update|delete)-client|client\/rotate-secret)|passkey\/(delete|update)-passkey|token)$/
+export async function withoutCachedSession(auth: unknown, headers: Headers): Promise<Headers> {
+  const { $context, options } = (auth ?? {}) as { $context?: Promise<{ authCookies: { sessionData: { name: string } } }>; options?: Options }
+  const cookies = headers.get('cookie')
+  if (!cookies || !$context || !options?.session?.cookieCache?.enabled || !banFields(auth)) return headers
 
-/** Must this request to Better Auth have a session in the database, on a site that can ban people? */
-export function needsCurrentSession(auth: unknown, path: string): boolean {
-  const { options } = (auth ?? {}) as { options?: Options }
-  return Boolean(options?.session?.cookieCache?.enabled && banFields(auth)) && TRUSTS_THE_COOKIE.test(path)
+  const { name } = (await $context).authCookies.sessionData
+  const kept = cookies.split(';').filter((cookie) => {
+    const [cookieName] = cookie.trim().split('=')
+    // A long one comes in parts: `name.0`, `name.1`.
+    return cookieName !== name && !cookieName.startsWith(`${name}.`)
+  })
+  const changed = new Headers(headers)
+  changed.set('cookie', kept.join(';').trim())
+  return changed
 }
