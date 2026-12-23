@@ -46,8 +46,8 @@ export type BetterAuthCollectionsOptions = {
   /**
    * Custom access control for generated collections.
    * By default, only admins can read/delete, and create/update are disabled.
-   * Payload opens an operation you leave out to every signed-in user. API keys and OAuth
-   * tokens are refused whatever the rules say; `customizeCollection` has the last word.
+   * An operation you leave out is for administrators. API keys and OAuth tokens are
+   * refused whatever the rules say; `customizeCollection` has the last word.
    */
   access?: CollectionConfig['access']
 
@@ -662,7 +662,7 @@ function generateCollection(
       group: adminGroup,
       description: `Auto-generated from Better Auth schema (${modelKey})`,
     },
-    access: refuseTokens(customAccess ?? defaultAccess),
+    access: refuseTokens(customAccess ? withDefaults(customAccess) : defaultAccess),
     fields,
     ...(indexes.length > 0 && { indexes }),
     timestamps: true,
@@ -678,15 +678,21 @@ function generateCollection(
 
 type CollectionAccess = NonNullable<CollectionConfig['access']>
 
+/**
+ * Payload opens an operation without a rule to every signed-in user, which these
+ * collections can't afford. A site with rules of its own keeps what its administrators
+ * could do there.
+ */
+function withDefaults(access: CollectionAccess): CollectionAccess {
+  const given = Object.entries(access).filter(([, rule]) => rule !== undefined)
+  return { read: isAdmin(), create: isAdmin(), update: isAdmin(), delete: isAdmin(), ...Object.fromEntries(given) }
+}
+
 /** No API key or OAuth token reads or changes sessions, accounts or keys, whoever owns it and whatever its scopes name. */
 function refuseTokens(access: CollectionAccess): CollectionAccess {
   type Rule = (args: { req: PayloadRequest }) => unknown
-  // How Payload answers for an operation without a rule.
-  const signedIn: Rule = ({ req }) => Boolean(req.user)
-  const given = Object.entries(access as Record<string, Rule | undefined>).filter((entry): entry is [string, Rule] => Boolean(entry[1]))
-  const rules = { read: signedIn, create: signedIn, update: signedIn, delete: signedIn, ...Object.fromEntries(given) }
   return Object.fromEntries(
-    Object.entries(rules).map(([operation, rule]) => [
+    Object.entries(access as Record<string, Rule>).map(([operation, rule]) => [
       operation,
       (args: { req: PayloadRequest }) => (args.req.user && !isSessionUser(args.req.user) ? false : rule(args)),
     ])

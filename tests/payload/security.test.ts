@@ -445,7 +445,7 @@ describe('sites that differ', () => {
     })
   })
 
-  it('refuses keys where a site has its own rules, unless the site lets them in', async () => {
+  it('lets administrators keep editing where a site has its own rules, and a site let keys in', async () => {
     const site = await start('serial', {
       collections: {
         access: { read: ({ req }) => Boolean(req.user) },
@@ -454,11 +454,13 @@ describe('sites that differ', () => {
           : collection,
       },
     })
-    const admin = site.browser()
+    const [admin, member] = [site.browser(), site.browser()]
     await admin.signUp('admin')
+    await member.signUp('member')
     const { json: org } = await admin.fetch('/auth/organization/create', { body: { name: 'Org', slug: 'org' } })
     const rename = (browser: Browser, headers = {}) =>
       browser.fetch(`/organizations/${org.id}`, { method: 'PATCH', headers, body: { name: 'Renamed' } })
+    expect((await rename(member)).status).toBe(403)
     const { json: { key } } = await admin.fetch('/auth/api-key/create', { body: { name: 'key', permissions: { members: ['read'], organizations: ['write'] } } })
     expect((await rename(site.browser(), { 'x-api-key': key })).status).toBe(403)
     expect((await rename(admin)).status).toBe(200)
@@ -483,4 +485,18 @@ describe('sites that differ', () => {
     expect(await run()).toEqual({ deleted: false, users: 1, sessions: 1, keys: ['default', 'teams'] })
     expect(await run({ organizationApiKeyConfigs: ['teams'] })).toEqual({ deleted: true, users: 0, sessions: 0, keys: ['teams'] })
   }, 120_000)
+
+  it('keeps the generated collections closed where custom rules leave gaps, and to keys always', async () => {
+    const site = await start('serial', {
+      collections: { access: { read: ({ req }) => Boolean(req.user) } },
+    })
+    const [admin, member] = [site.browser(), site.browser()]
+    await admin.signUp('admin')
+    const user = await member.signUp('member')
+    expect((await member.fetch('/accounts')).status).toBe(200)
+    expect((await member.fetch('/accounts?where[id][exists]=true', { method: 'DELETE' })).status).toBe(403)
+    expect((await member.fetch('/sessions', { body: { user: user.id, token: 'x', expiresAt: '2100-01-01' } })).status).toBe(403)
+    const { json: { key } } = await admin.fetch('/auth/api-key/create', { body: { name: 'key', permissions: { accounts: ['read'] } } })
+    expect((await site.browser().fetch('/accounts', { headers: { 'x-api-key': key } })).status).toBe(403)
+  }, 60_000)
 })
