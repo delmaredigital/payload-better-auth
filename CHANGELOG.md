@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.40.0] - Unreleased
+## [0.40.0] - 2026-12-23
 
 This list compares with 0.15.1. If you come from 0.15.2, you already have most of the security fixes: new for you are `requirePermission()` looking at the owner of a key (step 4 below), and fields with `input: false`.
 
@@ -32,18 +32,18 @@ Payload's own `GET /api/users/me` follows the `read` rule of your users collecti
 1. **Look for `req.user.role === 'admin'` in your access rules**, first of all on the users collection. Earlier versions of the README and the quick start showed this check. It is still true for an admin's token or key, so with it an app that may only read posts can still promote, change and delete users. Use `isAdmin()`, or add `&& isSessionUser(req.user)`. The plugin warns at every start when the rules of your users collection, or of another collection with accounts, let tokens or keys through. It can't check your other collections.
 2. If your site is an OAuth provider, look for users, roles and email addresses that apps may have changed.
 3. If you use tokens or keys with Payload's API, give each collection a rule that names the permission, such as `requirePermission('posts', 'write')` or `allowSessionOrPermission('posts', 'read')`.
-4. If your server makes API keys for people who can't manage keys themselves, such as customers, pass `allowAnyOwner: true` to `requirePermission()` where those keys should work, or use `allowSessionOrPermission()`.
+4. **If you use `requirePermission()`, `requireAnyPermission()` or `requireAllPermissions()`, check whose keys you have.** They now answer 403 to the key of anyone who can't manage keys, such as a customer or an admin who lost that role, even if it has the permission. This is so on every site, with or without `enableSessionForAPIKeys`. Where those keys should work, pass `allowAnyOwner: true` to the helper, or use `allowSessionOrPermission()`. The server log says once when a key is refused for this reason.
 5. Where one of them should act with its owner's role, pass `allowTokens` to that helper. Name the permission it must have, `hasRole(['editor'], { allowTokens: 'posts:write' })`, or pass `true` to accept any.
 6. Give every collection rules. One without any still lets tokens and keys in.
 
-If you are no OAuth provider and don't set `enableSessionForAPIKeys`, nothing changes for you.
+If you are no OAuth provider and don't set `enableSessionForAPIKeys`, only step 4 matters to you.
 
 ### Security
 
 - **Check your users collection.** The quick start showed one without `create`, `update` and `delete` rules, and Payload opens an operation without a rule to every signed-in user. Anyone could give themselves the admin role through Payload's API. Copy the rules from the [quick start](https://plugins.delmaredigital.com/docs/better-auth/quick-start#step-2-users-collection), then check who has the admin role. The plugin now tries the rules at every start, after all other plugins have run, and warns when an ordinary user could change their own role, or change, delete or add other users.
-- **Setting `banned` through Payload now bans.** With Better Auth's `admin()` plugin, only a ban through Better Auth ended someone's sessions. When an admin ticked `banned` in the admin panel, or an API call or a hook of yours set it, that person stayed signed in. Now Payload, Better Auth's endpoints and the session helpers treat them as signed out until the ban ends, whatever they sign in with. The same goes for an admin who is banned while impersonating someone. To ban someone, preferably use Better Auth's `banUser`, which also ends their sessions. After `banned` is set in Payload, code of your own that asks Better Auth directly, with `auth.api.getSession()` for example, still sees the session until it ends: use `getServerSession()` there. The session works again after the ban. A ban that has ended doesn't count. Sites without the `admin()` plugin see no change.
+- **Setting `banned` through Payload now bans.** This goes for sites with Better Auth's `admin()` plugin or a `banned` field of their own in Better Auth's `user.additionalFields`. Only a ban through Better Auth ended someone's sessions. When an admin ticked `banned` in the admin panel, or an API call or a hook of yours set it, that person stayed signed in. Now Payload, Better Auth's endpoints and the session helpers treat them as signed out until the ban ends, whatever they sign in with. The same goes for an admin who is banned while impersonating someone. To ban someone, preferably use Better Auth's `banUser`, which also ends their sessions. After `banned` is set in Payload, code of your own that asks Better Auth directly, with `auth.api.getSession()` for example, still sees the session until it ends: use `getServerSession()` there. The session works again after the ban. A ban that has ended doesn't count. Two limits: OAuth apps can still [refresh tokens for a banned person](https://plugins.delmaredigital.com/docs/better-auth/guides/sessions#bans-oauth) until you revoke them, and an admin who impersonates someone when that person is banned can't stop impersonating (401), only sign out.
 - When several people sign up at the same moment on an empty Postgres database, only one becomes an admin. Before, each of them could.
-- An operation you leave out of the `access` option of `betterAuthCollections()` is now for admins. Before, it was open to every signed-in user.
+- An operation you leave out of the `access` option of `betterAuthCollections()` is now for admins. Before, it was open to every signed-in user. With `update` left out, anyone could point their own session at an admin and be that admin. With `create` left out, anyone could link a Google account of theirs to an admin, and sign in as that admin.
 - People can't change fields with `input: false` on their own record through Payload. That includes `twoFactorEnabled`, `banned` and **your own `additionalFields` with `input: false`**, whatever your `access.update` allows. Better Auth already refused this. The request fails with a 403 that names the field. Admins still can. If people should edit a field of yours, remove its `input: false`.
 - `requireAllPermissions([])` lets nobody in. Before, it let in any request that carried something in place of a key.
 - The API keys page in the admin panel is only for people with access to the admin panel. Before, anyone who opened its address saw the names of your collections, signed out or not. `TwoFactorView` and `PasskeysView`, for sites that add them as admin views, had the same problem. They now refuse signed-out visitors and API keys, and show people without access to the admin panel only their own settings.
@@ -61,7 +61,7 @@ If you are no OAuth provider and don't set `enableSessionForAPIKeys`, nothing ch
 - **Payload 4 support, in the same package.** The plugin now runs on Payload 3.95.0 or later 3.x and on Payload 4.0.0-beta.15 or later, so the separate `next` release line ends. Access control, sessions, API keys, two-factor sign-in, passkeys and the database adapter are tested with the same suites on both.
 - Seven entry points for Payload 4, each named after the one it stands in for: `/components/payload-4`, `/components/auth/payload-4`, `/components/twoFactor/payload-4`, `/components/login-passkey/payload-4`, `/rsc/payload-4`, `/rsc/passkey/payload-4` and `/rsc/api-key/payload-4`. The plugin picks the right ones for the components it adds itself.
 - `isSessionUser()`, `allowTokens` on the access and session helpers, and `allowAnyOwner` on the permission helpers.
-- `organizationApiKeyConfigs` on `betterAuthCollections()`. You need it only if some of your API keys belong to organizations and your IDs are numbers: a user and an organization can then have the same ID, and deleting that user stops with an error until you name the key configurations that belong to organizations.
+- `organizationApiKeyConfigs` on `betterAuthCollections()`. You need it only if your IDs are numbers and organizations have API keys of their own. A user and an organization can then have the same ID, and deleting that user stops with a 409 until you name the key configurations that belong to organizations. The error says which to name.
 
 ### Changed
 
@@ -78,7 +78,7 @@ If you are no OAuth provider and don't set `enableSessionForAPIKeys`, nothing ch
   There is no schema change from the plugin. A database last migrated on beta.13 or earlier needs Payload's own row ID migration.
 - **From Payload 3 to Payload 4**, follow the [Payload 4 guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/payload-4). On Postgres and SQLite, Payload's row ID migration must come before any other. Set `versions: false` and `authorship: false` on the users collection you define yourself; the plugin already does so on the ones it generates.
 
-## [0.15.2] - Unreleased
+## [0.15.2] - 2026-12-23
 
 Security fixes. The database schema and the versions you need of Payload, Better Auth and Next.js stay the same.
 
@@ -87,9 +87,9 @@ Security fixes. The database schema and the versions you need of Payload, Better
 - **Sites whose users collection has no `create`, `update` or `delete` rule**, which is what the README and the quick start showed. Payload opens an operation without a rule to every signed-in user, so anyone can give themselves the admin role. This release warns about it but can't fix it for you.
 - **OAuth providers** (`@better-auth/oauth-provider`) that issue JWT access tokens for their own address. An app that an admin allowed to do no more than `posts:read` could list users, make an admin, change email addresses and delete users.
 - **Sites with `enableSessionForAPIKeys`.** An admin's API key could do the same, whatever permissions it had.
-- **Sites with Better Auth's `admin()` plugin.** API keys and OAuth tokens of a banned person kept working. When `banned` was set through Payload, such as in the admin panel, the person even stayed signed in.
+- **Sites that can ban people**, with Better Auth's `admin()` plugin or a `banned` field of their own in Better Auth's `user.additionalFields`. API keys and OAuth tokens of a banned person kept working. When `banned` was set through Payload, such as in the admin panel, the person even stayed signed in.
 - **Sites with the API keys page in the admin panel.** Anyone who opened its address saw the names of your collections, signed out or not. `TwoFactorView` and `PasskeysView` had the same problem on sites that add them as admin views.
-- **Sites that pass `access` to `betterAuthCollections()` without naming every operation.** One they left out was open to every signed-in user, on every collection the plugin generates. With `create` left out, anyone could make a session for someone else, an admin included.
+- **Sites that pass `access` to `betterAuthCollections()` without naming every operation.** One they left out was open to every signed-in user, on every collection the plugin generates. With `update` left out, anyone could point their own session at an admin and be that admin. With `create` left out, anyone could link a Google account of theirs to an admin, and sign in as that admin.
 - **Sites where people delete their accounts.** Their API keys, passkeys and other records stayed behind, and someone with two-factor sign-in could not be deleted at all.
 - **New sites on Postgres.** When several people signed up at the same moment on an empty database, each of them could become an admin.
 
@@ -98,7 +98,7 @@ Security fixes. The database schema and the versions you need of Payload, Better
 1. **Give your users collection all its rules.** Copy them from the [quick start](https://plugins.delmaredigital.com/docs/better-auth/quick-start#step-2-users-collection), then check who has the admin role. The plugin warns at every start when an ordinary user could change their role, or change, delete or add other users.
 2. **Look for `req.user.role === 'admin'` in your access rules.** Earlier versions of the README and the quick start showed this check. It is still true for an admin's token or key. Use `isAdmin()`, or add `&& isSessionUser(req.user)`. The plugin warns at every start when the rules of your collections with accounts let tokens or keys through. It can't check your other collections.
 3. If you are an OAuth provider or use `enableSessionForAPIKeys`, look for users, roles and email addresses that apps or keys may have changed.
-4. If you pass `access` to `betterAuthCollections()` and relied on signed-in users being able to do something you didn't name there, write that rule now, such as `read: isAuthenticated()`. If you left out `create` or `update`, look for sessions and accounts that you don't expect.
+4. If you pass `access` to `betterAuthCollections()` and relied on signed-in users being able to do something you didn't name there, write that rule now, such as `read: isAuthenticated()`. If you left out `create` or `update`, look for accounts linked to the wrong person, and end all sessions if you aren't sure.
 
 ### What changes
 
@@ -111,7 +111,7 @@ Security fixes. The database schema and the versions you need of Payload, Better
 - The generated auth collections and the security pages refuse both. So does `GET /api/users/me` when your users collection uses `isAdminOrSelf()`.
 - A token that an app got for itself, without a person, signs nobody in.
 
-**For banned people**, on sites with the `admin()` plugin:
+**For banned people**, with the `admin()` plugin or a `banned` field of your own in Better Auth's `user.additionalFields`:
 
 - Their API keys and OAuth tokens stop, and work again when the ban ends.
 - Setting `banned` through Payload takes effect at once: Payload, Better Auth's endpoints and the session helpers treat the person as signed out until the ban ends, and so an admin who is impersonating someone. To ban someone, preferably use Better Auth's `banUser`, which also ends their sessions. After `banned` is set in Payload, code of your own that asks Better Auth directly, with `auth.api.getSession()` for example, still sees the session until it ends: use `getServerSession()` there. The session works again after the ban.
@@ -121,13 +121,19 @@ Security fixes. The database schema and the versions you need of Payload, Better
 - Their sessions, accounts, two-factor secrets, passkeys, memberships, the invitations they sent, OAuth tokens and API keys go with them in one step, or nothing does. Remove your own cleanup of these collections from `deleteUser.beforeDelete`. Invitations that nobody accepted yet must be sent again by someone else.
 - API keys left behind by users you deleted earlier stop working.
 - If something else still needs the user, such as an article with a required author, the plugin refuses with a 409 that names the table.
-- If some of your API keys belong to organizations and your IDs are numbers, a user and an organization can have the same ID. Deleting that user then stops with an error until you name the key configurations of organizations in the new option `organizationApiKeyConfigs` of `betterAuthCollections()`.
+- If your IDs are numbers, a user and an organization can have the same ID. When that organization has API keys of its own, deleting the user stops with a 409 until you name the key configurations of organizations in the new option `organizationApiKeyConfigs` of `betterAuthCollections()`. The error says which to name.
 
 **For everyone:**
 
 - An operation you leave out of the `access` option of `betterAuthCollections()` is for signed-in admins. You notice this only if you pass `access` and relied on the open default.
 - The API keys page is only for people with access to the admin panel. The two-factor and passkey views refuse signed-out visitors, and show people without access to the admin panel only their own settings.
 - On an empty Postgres database, only one of several people who sign up at the same moment becomes an admin.
+
+### What this release doesn't change
+
+- **People can still change `twoFactorEnabled` on their own record** through Payload when your users collection lets them update all of it, as `update: isAdminOrSelf()` does. That turns off their second factor without a password. Limit what they may change, as the quick start does: `update: canUpdateOwnFields({ allowedFields: ['name'] })`. 0.40.0 closes it for you.
+- **If your site is an OAuth provider, a ban doesn't end "Sign in with your site" elsewhere.** Payload refuses the person's access tokens, but an app with a refresh token still gets new access and ID tokens. After a ban set through Payload, codes that weren't used yet and `/oauth2/userinfo` work too. To end it, ban with `banUser`, then delete the person's documents in `oauthRefreshTokens` and `oauthConsents`. An access token that an app already has can still read `/oauth2/userinfo` until it expires, after an hour by default.
+- An admin who impersonates someone when that person is banned can't stop impersonating (401). They have to sign out and sign in again.
 
 New exports: `isSessionUser()` and the types `TokenOptIn` and `RoleAccessOptions`.
 

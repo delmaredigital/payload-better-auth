@@ -163,6 +163,19 @@ function managesKeys({ payload }: PayloadRequest, user: object | null): boolean 
   return hasAnyRole(user, normalizeRoles(role), { roleField: getRoleField(payload?.config), allowTokens: true })
 }
 
+let warned = false
+
+/** 0.15 let these keys in, so say once why they stopped. */
+function warnAboutOwner(): void {
+  if (warned) return
+  warned = true
+  console.warn(
+    '[payload-better-auth] requirePermission(), or a helper like it, refused an API key that has the permission, because ' +
+    "its owner doesn't have the role that manages API keys. If keys of such people, for example customers, should work there, " +
+    'pass `allowAnyOwner: true` or use allowSessionOrPermission(). This is shown once.'
+  )
+}
+
 /**
  * May whoever owns this request's key or token still use it here? The auth strategy has
  * turned away banned people already. It doesn't see a key when Better Auth makes no
@@ -170,14 +183,19 @@ function managesKeys({ payload }: PayloadRequest, user: object | null): boolean 
  */
 async function ownerMay(req: PayloadRequest, apiKey: string | null, anyone: boolean): Promise<boolean> {
   if (!isSessionUser(req.user) && req.user && (scopesOf(req.user, 'oauthToken') || resolvedScopes(req))) {
-    return anyone || managesKeys(req, req.user)
+    const may = anyone || managesKeys(req, req.user)
+    if (!may && !scopesOf(req.user, 'oauthToken')) warnAboutOwner()
+    return may
   }
   const key = apiKey ? await getVerifiedKey(req, apiKey) : null
   if (!key) return false
   const { betterAuth } = req.payload as PayloadWithAuth
   const person = await personOfKey(req.payload, betterAuth, key)
   if (person === undefined) return true
-  return person !== null && !isBanned(betterAuth, person) && (anyone || managesKeys(req, person))
+  if (person === null || isBanned(betterAuth, person)) return false
+  const may = anyone || managesKeys(req, person)
+  if (!may) warnAboutOwner()
+  return may
 }
 
 type Has = (resource: string, action: string) => Promise<boolean>
