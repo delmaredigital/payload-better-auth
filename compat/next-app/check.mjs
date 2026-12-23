@@ -26,20 +26,35 @@ try {
   }
   const admin = await signUp('admin')
   const member = await signUp('member')
-  const page = async (path, cookie) => {
-    const response = await fetch(origin + path, { headers: { cookie }, redirect: 'manual' })
-    return { status: response.status, html: await response.text() }
-  }
-
-  assert.equal((await page('/admin', admin)).status, 200)
-  const keys = await page('/admin/security/api-keys', admin)
-  assert.equal(keys.status, 200)
-  assert.match(keys.html, /API Keys/i)
-  assert.match(keys.html, /Create API Key/i)
-  for (const visitor of [member, '']) assert.doesNotMatch((await page('/admin/security/api-keys', visitor)).html, /Create API Key/i)
-
   const { key } = await (await post('/auth/api-key/create', { name: 'key', permissions: { users: ['read'] } }, { cookie: admin })).json()
   assert.ok(key)
+  const page = async (path, headers) => {
+    const response = await fetch(`${origin}/admin${path}`, { headers, redirect: 'manual' })
+    // Read what the server sent to React, too: for signed-out visitors Payload renders in the browser only.
+    return { status: response.status, html: (await response.text()).replaceAll('\\"', '"') }
+  }
+  assert.equal((await page('', { cookie: admin })).status, 200)
+
+  const visitors = { signedOut: {}, member: { cookie: member }, admin: { cookie: admin }, apiKey: { 'x-api-key': key } }
+  const views = {
+    '/security/api-keys': { content: 'ApiKeysManagementClient', shownTo: ['admin'] },
+    '/security/two-factor': { content: 'TwoFactorManagementClient', shownTo: ['admin', 'member'] },
+    '/security/passkeys': { content: 'PasskeysManagementClient', shownTo: ['admin', 'member'] },
+  }
+  for (const [path, { content, shownTo }] of Object.entries(views)) {
+    for (const [visitor, headers] of Object.entries(visitors)) {
+      const { status, html } = await page(path, headers)
+      assert.equal(status, 200)
+      const seen = {
+        content: html.includes(`"${content}"`),
+        refusal: html.includes('"children":"Unauthorized, '),
+        collections: html.includes('"visibleEntities":{"collections"'),
+      }
+      const shown = shownTo.includes(visitor)
+      assert.deepEqual(seen, { content: shown, refusal: !shown, collections: visitor === 'admin' }, `${path} for ${visitor}`)
+    }
+  }
+
   assert.equal((await fetch(`${origin}/api/users`, { headers: { cookie: admin } })).status, 200)
   assert.equal((await fetch(`${origin}/api/users`, { headers: { 'x-api-key': key } })).status, 403)
   assert.equal((await fetch(`${origin}/api/auth/list-sessions`, { headers: { 'x-api-key': key } })).status, 403)

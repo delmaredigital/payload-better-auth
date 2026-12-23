@@ -17,6 +17,7 @@ mkdir -p "$package"
 tar -xzf delmaredigital-payload-better-auth-*.tgz -C "$package" --strip-components=1
 
 export PORT="${PORT:-$(node -e "const s=require('net').createServer().listen(0,()=>{console.log(s.address().port);s.close()})")}"
+export PAYLOAD_MAJOR="$major"
 export NEXT_TELEMETRY_DISABLED=1
 npx payload generate:importmap
 NODE_ENV=development PAYLOAD_FORCE_DRIZZLE_PUSH=true npx payload run create-tables.mts

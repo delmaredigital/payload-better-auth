@@ -14,6 +14,9 @@ import { buildConfig } from 'payload'
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const origin = `http://localhost:${process.env.PORT ?? 3000}`
 
+const rsc = '@delmaredigital/payload-better-auth/rsc'
+const forMajor = process.env.PAYLOAD_MAJOR === '4' ? '/payload-4' : ''
+
 const betterAuthOptions = {
   user: { additionalFields: { role: { type: 'string', defaultValue: 'user', input: false } } },
   emailAndPassword: { enabled: true },
@@ -23,7 +26,17 @@ const betterAuthOptions = {
 export default buildConfig({
   secret: 'only-for-this-test-app-0123456789',
   telemetry: false,
-  admin: { user: 'users', importMap: { baseDir: dirname } },
+  admin: {
+    user: 'users',
+    importMap: { baseDir: dirname },
+    // The plugin adds the API keys page. These two are for sites to add.
+    components: {
+      views: {
+        twoFactor: { path: '/security/two-factor', Component: `${rsc}${forMajor}#TwoFactorView` },
+        passkeys: { path: '/security/passkeys', Component: `${rsc}/passkey${forMajor}#PasskeysView` },
+      },
+    },
+  },
   typescript: { autoGenerate: false },
   db: sqliteAdapter({ client: { url: `file:${path.resolve(dirname, '..', 'app.db')}` } }),
   collections: [{
