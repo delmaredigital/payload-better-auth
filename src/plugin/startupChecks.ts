@@ -1,8 +1,41 @@
-import type { BasePayload, SanitizedCollectionConfig } from 'payload'
+import type { BasePayload, Config, SanitizedCollectionConfig } from 'payload'
 import { getAuthTables } from 'better-auth/db'
+import * as payloadExports from 'payload'
 import { getRoleField, normalizeRoles } from '../utils/access.js'
 import { isApiKeyRequest } from '../utils/apiKeyRequest.js'
 import { probeWith } from '../utils/credential.js'
+
+/** The Payload this plugin loaded. Payload 3 has `createLocalReq`, which Payload 4 dropped. */
+export const payloadMajor = 'createLocalReq' in payloadExports ? 3 : 4
+
+/**
+ * Stop a site whose Payload is not the one this plugin loaded, as in an npm workspace
+ * where a Payload 3 app and a Payload 4 app share one copy of the plugin. Its admin
+ * components and requests would be made for the wrong major. Payload asks for the
+ * database adapter before it connects, so nothing has been written yet.
+ */
+export function refuseAnotherPayload(config: Config): Config {
+  const { db } = config
+  if (!db?.init) return config
+  return {
+    ...config,
+    db: {
+      ...db,
+      init: (args) => {
+        // Payload 4 gives every collection a `validate` rule. Payload 3 has none.
+        const site = args.payload.config.collections.some(({ access }) => 'validate' in access) ? 4 : 3
+        if (site !== payloadMajor) {
+          throw new Error(
+            `[payload-better-auth] This plugin loaded Payload ${payloadMajor}, but your site runs on Payload ${site}. ` +
+            'If several apps share one node_modules, give each app its own copy of the plugin and of `payload`. ' +
+            'Nothing was written to the database.'
+          )
+        }
+        return db.init(args)
+      },
+    },
+  }
+}
 
 type Rule = (args: Record<string, unknown>) => unknown
 
@@ -108,7 +141,7 @@ async function possibleStandIns(auth: unknown) {
 
 /**
  * `req.user.role === 'admin'` is true for an admin's API key and OAuth token too, whatever
- * little those were given. The README and the quick start taught that rule before 0.15.2.
+ * little those were given. The README and the quick start taught that rule before 0.40.
  * Look for it, however it is written, where it does the most harm.
  */
 async function warnAboutOpenTokens(payload: BasePayload, auth: unknown): Promise<void> {

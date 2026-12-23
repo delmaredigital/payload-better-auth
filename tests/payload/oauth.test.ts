@@ -189,7 +189,7 @@ describe.each(['serial', 'uuid'] as IDType[])('OAuth access tokens with %s ids',
 it('warns at startup when a users collection lets every token of an admin in', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   const warnings = () => warn.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('SECURITY'))
-  // What the README showed before 0.15.2.
+  // What the README showed before 0.40.
   const byRole: Access = ({ req }) => (req.user as { role?: string } | null)?.role === 'admin'
   const sites = [
     await startSite('serial', { plugins: oauthPlugins() }),

@@ -1,12 +1,10 @@
-import type { AdminViewProps } from 'payload'
-import { TwoFactorManagementClient } from '../TwoFactorManagementClient.js'
-import { renderSecurityView } from './securityView.js'
+// @ts-ignore -- only Payload 3 has this entry; see TwoFactorView.payload4.tsx
+import { DefaultTemplate } from '@payloadcms/next/templates'
+import type { AdminTemplate } from './adminTemplate.js'
+import { renderTwoFactorView, type TwoFactorViewProps } from './TwoFactorView.base.js'
 
-type TwoFactorViewProps = AdminViewProps
-
-/** Two-factor management view for Payload's admin panel. People manage their own account here. */
 export async function TwoFactorView(props: TwoFactorViewProps) {
-  return renderSecurityView(props, () => <TwoFactorManagementClient />, { ownAccount: true })
+  return renderTwoFactorView(props, DefaultTemplate as unknown as AdminTemplate)
 }
 
 export default TwoFactorView

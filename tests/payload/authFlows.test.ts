@@ -1,9 +1,10 @@
 /**
  * What a site does with this plugin, from sign-up to passkeys, on a real
- * database.
+ * database. The same expectations hold on Payload 3 and Payload 4.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getServerSession } from '../../src/index.js'
+import { onPayload4 } from '../setup/major.js'
 import { createPasskeyDevice } from './passkeyDevice.js'
 import { ORIGIN, PASSWORD, startSite, totpCode, type Browser, type IDType } from './site.js'
 
@@ -32,6 +33,14 @@ describe.each(['serial', 'uuid'] as IDType[])('a site with %s ids', (idType) => 
   /** The user as access rules see it. */
   const userOf = async (headers: Record<string, string>) =>
     (await site.payload.auth({ headers: new Headers(headers) })).user as Record<string, unknown> | null
+
+  it('runs on the Payload under test', async () => {
+    const { version } = (await import(onPayload4
+      ? '../../compat/payload-4/node_modules/payload/package.json'
+      : '../../node_modules/payload/package.json')).default as { version: string }
+    expect(version.startsWith(onPayload4 ? '4.' : '3.')).toBe(true)
+    expect('createLocalReq' in (await import('payload'))).toBe(!onPayload4)
+  })
 
   describe('sessions', () => {
     it('makes the first user an admin, and nobody after that', async () => {

@@ -1,5 +1,6 @@
 #!/bin/sh
 # Runs the tests that use a database on a throwaway Postgres of our own, on a free port, and stops it afterwards.
+# PAYLOAD_MAJOR=4 runs them on Payload 4.
 set -eu
 dir=$(mktemp -d "${TMPDIR:-/tmp}/payload-better-auth-pg.XXXXXX")
 port=$(node -e "const s=require('net').createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")

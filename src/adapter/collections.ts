@@ -8,16 +8,18 @@ import type {
   Config,
   CollectionConfig,
   Field,
+  FieldAccess,
   Plugin,
   CollectionBeforeChangeHook,
   CollectionAfterChangeHook,
   PayloadRequest,
 } from 'payload'
+import { APIError } from 'payload'
 import { sql } from 'drizzle-orm'
 import type { BetterAuthOptions } from 'better-auth'
 import { getAuthTables } from 'better-auth/db'
 import type { FirstUserAdminOptions } from '../utils/firstUserAdmin.js'
-import { isAdmin, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
+import { isAdmin, isAdminField, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
 import { isSessionUser } from '../utils/credential.js'
 import { checkBeforeDelete, deleteRecordsWithUsers, userRecords, type DeleteUserOptions } from './deleteUser.js'
 import { postgresTransaction } from './transaction.js'
@@ -674,6 +676,12 @@ function generateCollection(
     // to opt out. Inert on Payload 3, and a `versions` set through
     // `customizeCollection` (which runs after this) still wins.
     versions: false,
+    // Better Auth writes server-side without a request user, so createdBy and
+    // updatedBy would always be null. Payload 4's default authorship also adds
+    // `_rels` tables and field hooks that disable the atomic Postgres path.
+    // Payload 3 has no such option (nor a type for it) and ignores it. An
+    // `authorship` set through `customizeCollection` still wins.
+    ...({ authorship: false } as object),
   }
 }
 
@@ -843,6 +851,37 @@ function withRoleFieldSaveToJWT(fields: Field[], roleField: string): Field[] {
 }
 
 /**
+ * Better Auth marks what people may not set themselves with `input: false`: whether their
+ * second factor is on, whether they are banned. A collection that lets people update
+ * their own record must not let them switch those either.
+ *
+ * Payload leaves a refused field out and saves the rest. So that nobody takes that for a
+ * success, a request that would have changed one fails.
+ */
+function notOnOwnRecord(name: string, adminRoles: string[]): FieldAccess {
+  const isAdministrator = isAdminField({ adminRoles })
+  return (args) => {
+    if (String(args.req.user?.id) !== String(args.id) || isAdministrator(args)) return true
+    const { doc, siblingData } = args as { doc?: Record<string, unknown>; siblingData?: Record<string, unknown> }
+    const sent = siblingData?.[name]
+    if (doc && sent !== undefined && !sameValue(sent, doc[name])) {
+      throw new APIError(`You can't change "${name}" on your own account.`, 403, undefined, true)
+    }
+    return false
+  }
+}
+
+/** A form sends every field along, unchanged ones too, and dates and empty values in another shape than they are stored. */
+function sameValue(sent: unknown, stored: unknown): boolean {
+  const plain = (value: unknown) => {
+    if (value === undefined || value === null || value === '') return null
+    const time = value instanceof Date ? value.getTime() : typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) ? Date.parse(value) : NaN
+    return Number.isNaN(time) ? value : time
+  }
+  return JSON.stringify(plain(sent)) === JSON.stringify(plain(stored))
+}
+
+/**
  * Augment an existing collection with missing fields from Better Auth schema.
  * This ensures user-defined collections (like 'users') get plugin fields automatically.
  */
@@ -853,7 +892,8 @@ export function augmentCollectionWithMissingFields(
   modelKey: string,
   configureSaveToJWT = true,
   secretFields?: string[],
-  roleField: string = DEFAULT_ROLE_FIELD
+  roleField: string = DEFAULT_ROLE_FIELD,
+  adminRoles: string[] = ['admin']
 ): CollectionConfig {
   const existingFieldNames = getExistingFieldNames(collection.fields)
   const missingFields: Field[] = []
@@ -919,6 +959,7 @@ export function augmentCollectionWithMissingFields(
           description: `Auto-added by Better Auth (${fieldKey})`,
           ...(isReadOnly && { readOnly: true }),
         },
+        ...(modelKey === 'user' && fieldDef.input === false && { access: { update: notOnOwnRecord(payloadFieldName, adminRoles) } }),
         ...(saveToJWT !== undefined && { saveToJWT }),
       }
 
@@ -1101,7 +1142,8 @@ export function betterAuthCollections(
           modelKey,
           configureSaveToJWT,
           secretFieldsByModel?.[modelKey],
-          roleField
+          roleField,
+          ['admin', firstUserAdminOptions?.adminRole ?? 'admin']
         )
 
         // Inject first-user-admin hook for user collection

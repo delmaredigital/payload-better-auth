@@ -1,14 +1,15 @@
 import type { ReactNode } from 'react'
 import type { AdminViewProps, Locale } from 'payload'
-import { DefaultTemplate } from '@payloadcms/next/templates'
+import type { AdminTemplate } from './adminTemplate.js'
 import { getVisibleEntities } from '@payloadcms/ui/shared'
 import { isSessionUser } from '../../../utils/credential.js'
+import { space } from '../../theme.js'
 
 type SignedInRequest = AdminViewProps['initPageResult']['req'] & {
   user: NonNullable<AdminViewProps['initPageResult']['req']['user']>
 }
 
-const page = { padding: 'calc(var(--base) * 2)' }
+const page = { padding: space(2) }
 
 /**
  * Renders one of the security views in Payload's admin template.
@@ -20,6 +21,7 @@ const page = { padding: 'calc(var(--base) * 2)' }
  */
 export async function renderSecurityView(
   { initPageResult, params, searchParams }: AdminViewProps,
+  DefaultTemplate: AdminTemplate,
   content: (req: SignedInRequest) => ReactNode | Promise<ReactNode>,
   { ownAccount = false } = {},
 ) {

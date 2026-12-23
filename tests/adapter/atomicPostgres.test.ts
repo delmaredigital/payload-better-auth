@@ -1,4 +1,5 @@
 import * as orm from 'drizzle-orm'
+import { onPayload4 } from '../setup/major.js'
 import { pgTable, uuid, numeric, text, timestamp, boolean, integer, PgDialect } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/pg-proxy'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -329,7 +330,8 @@ describe('Postgres selection through the Better Auth adapter factory', () => {
     const sanitized = await buildConfig({
       secret: 'atomic-sanitization-test-secret',
       db: postgresAdapter({ pool: {}, idType: 'uuid', push: false }),
-      collections: [{ slug: 'sessions', timestamps: false, fields: [
+      // Payload 4 defaults versions and authorship (createdBy/updatedBy hooks) on; opt out of both.
+      collections: [{ slug: 'sessions', timestamps: false, versions: false, authorship: false, fields: [
         { name: 'count', type: 'number' },
         { name: 'label', type: 'text', unique: true },
       ] }],
@@ -578,7 +580,7 @@ describe('non-stored fields', () => {
       typescript: { autoGenerate: false }, admin: { importMap: { autoGenerate: false } },
       db: postgresAdapter({ pool: {}, push: false, idType: 'uuid' }),
       collections: [
-        { slug: 'teams', fields: [
+        { slug: 'teams', versions: false, authorship: false, fields: [
           { name: 'count', type: 'number' },
           { name: 'members', type: 'join', collection: 'members', on: 'team' },
           { name: 'notice', type: 'ui', admin: {} },
@@ -605,7 +607,7 @@ describe('non-stored fields', () => {
 })
 
 describe('pinned Drizzle compatibility', () => {
-  const require = createRequire(import.meta.url)
+  const require = createRequire(onPayload4 ? new URL('../../compat/payload-4/package.json', import.meta.url) : import.meta.url)
   const adapterRequire = createRequire(require.resolve('@payloadcms/db-postgres'))
   const entry = adapterRequire.resolve('@payloadcms/drizzle')
   it('pins exactly the ORM version installed Payload uses', () => {

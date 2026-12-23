@@ -1,6 +1,6 @@
 {
   "name": "@delmaredigital/payload-better-auth",
-  "version": "0.15.2",
+  "version": "0.40.0",
   "description": "Better Auth adapter and plugins for Payload CMS",
   "type": "module",
   "license": "MIT",
@@ -32,15 +32,30 @@
       "import": "./dist/exports/components.js",
       "default": "./dist/exports/components.js"
     },
+    "./components/payload-4": {
+      "types": "./dist/exports/payload-4/components.d.ts",
+      "import": "./dist/exports/payload-4/components.js",
+      "default": "./dist/exports/payload-4/components.js"
+    },
     "./components/auth": {
       "types": "./dist/components/auth/index.d.ts",
       "import": "./dist/components/auth/index.js",
       "default": "./dist/components/auth/index.js"
     },
+    "./components/auth/payload-4": {
+      "types": "./dist/exports/payload-4/auth.d.ts",
+      "import": "./dist/exports/payload-4/auth.js",
+      "default": "./dist/exports/payload-4/auth.js"
+    },
     "./components/twoFactor": {
       "types": "./dist/components/twoFactor/index.d.ts",
       "import": "./dist/components/twoFactor/index.js",
       "default": "./dist/components/twoFactor/index.js"
+    },
+    "./components/twoFactor/payload-4": {
+      "types": "./dist/exports/payload-4/twoFactor.d.ts",
+      "import": "./dist/exports/payload-4/twoFactor.js",
+      "default": "./dist/exports/payload-4/twoFactor.js"
     },
     "./management": {
       "types": "./dist/exports/management.d.ts",
@@ -57,15 +72,30 @@
       "import": "./dist/exports/rsc.js",
       "default": "./dist/exports/rsc.js"
     },
+    "./rsc/payload-4": {
+      "types": "./dist/exports/payload-4/rsc.d.ts",
+      "import": "./dist/exports/payload-4/rsc.js",
+      "default": "./dist/exports/payload-4/rsc.js"
+    },
     "./rsc/passkey": {
       "types": "./dist/exports/rsc-passkey.d.ts",
       "import": "./dist/exports/rsc-passkey.js",
       "default": "./dist/exports/rsc-passkey.js"
     },
+    "./rsc/passkey/payload-4": {
+      "types": "./dist/exports/payload-4/rsc-passkey.d.ts",
+      "import": "./dist/exports/payload-4/rsc-passkey.js",
+      "default": "./dist/exports/payload-4/rsc-passkey.js"
+    },
     "./rsc/api-key": {
       "types": "./dist/exports/rsc-api-key.d.ts",
       "import": "./dist/exports/rsc-api-key.js",
       "default": "./dist/exports/rsc-api-key.js"
+    },
+    "./rsc/api-key/payload-4": {
+      "types": "./dist/exports/payload-4/rsc-api-key.d.ts",
+      "import": "./dist/exports/payload-4/rsc-api-key.js",
+      "default": "./dist/exports/payload-4/rsc-api-key.js"
     },
     "./components/passkey": {
       "types": "./dist/components/passkey/index.d.ts",
@@ -82,6 +112,11 @@
       "import": "./dist/exports/login-passkey.js",
       "default": "./dist/exports/login-passkey.js"
     },
+    "./components/login-passkey/payload-4": {
+      "types": "./dist/exports/payload-4/login-passkey.d.ts",
+      "import": "./dist/exports/payload-4/login-passkey.js",
+      "default": "./dist/exports/payload-4/login-passkey.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -96,7 +131,9 @@
     "clean": "rm -rf dist",
     "generate:types": "tsx src/scripts/generate-types.ts",
     "typecheck": "tsc --noEmit",
+    "typecheck:payload-4": "tsc -p tsconfig.payload-4.json",
     "test": "vitest run",
+    "test:payload-4": "PAYLOAD_MAJOR=4 PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run",
     "test:postgres": "sh scripts/test-postgres.sh",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
@@ -105,12 +142,12 @@
   "peerDependencies": {
     "@better-auth/api-key": ">=1.7.7 <2",
     "@better-auth/passkey": ">=1.7.7 <2",
-    "@payloadcms/db-postgres": ">=3.95.0 <4",
-    "@payloadcms/next": ">=3.95.0 <4",
-    "@payloadcms/ui": ">=3.95.0 <4",
+    "@payloadcms/db-postgres": ">=3.95.0 <4 || >=4.0.0-beta.15 <4.0.0-canary.0 || >=4.0.0-rc.0 <5",
+    "@payloadcms/next": ">=3.95.0 <4 || >=4.0.0-beta.15 <4.0.0-canary.0 || >=4.0.0-rc.0 <5",
+    "@payloadcms/ui": ">=3.95.0 <4 || >=4.0.0-beta.15 <4.0.0-canary.0 || >=4.0.0-rc.0 <5",
     "better-auth": ">=1.7.7 <2",
     "next": ">=16.4.5 <17",
-    "payload": ">=3.95.0 <4",
+    "payload": ">=3.95.0 <4 || >=4.0.0-beta.15 <4.0.0-canary.0 || >=4.0.0-rc.0 <5",
     "react": "~19.2.9 || ^19.3.1"
   },
   "peerDependenciesMeta": {
@@ -121,6 +158,12 @@
       "optional": true
     },
     "@payloadcms/db-postgres": {
+      "optional": true
+    },
+    "@payloadcms/next": {
+      "optional": true
+    },
+    "next": {
       "optional": true
     }
   },
@@ -177,5 +220,14 @@
   "dependencies": {
     "drizzle-orm": "0.45.2",
     "qrcode.react": "^4.2.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "dompurify": "^3.5.0",
+      "effect@3": "^3.22.1",
+      "minimatch@9": "^11.0.8",
+      "mongodb@7": "^7.9.0",
+      "mysql2@3": "^3.25.0"
+    }
   }
 }

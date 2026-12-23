@@ -40,6 +40,7 @@ describe('LoginView — roleField', () => {
     })
     await user.type(await screen.findByLabelText('Email'), 'a@b.com')
     await user.type(screen.getByLabelText('Password'), 'pw12345678')
+    client.signIn.email.mockResolvedValue({ data: { user: { id: '1' } }, error: null })
     client.getSession.mockResolvedValue({ data: { user: { roles: ['admin'] } } })
     await user.click(screen.getByRole('button', { name: 'Sign In' }))
     await waitFor(() => expect(router.push).toHaveBeenCalledWith('/admin'))

@@ -1,12 +1,10 @@
-import type { AdminViewProps } from 'payload'
-import { PasskeysManagementClient } from '../PasskeysManagementClient.js'
-import { renderSecurityView } from './securityView.js'
+// @ts-ignore -- only Payload 3 has this entry; see PasskeysView.payload4.tsx
+import { DefaultTemplate } from '@payloadcms/next/templates'
+import type { AdminTemplate } from './adminTemplate.js'
+import { renderPasskeysView, type PasskeysViewProps } from './PasskeysView.base.js'
 
-type PasskeysViewProps = AdminViewProps
-
-/** Passkeys management view for Payload's admin panel. People manage their own account here. */
 export async function PasskeysView(props: PasskeysViewProps) {
-  return renderSecurityView(props, () => <PasskeysManagementClient />, { ownAccount: true })
+  return renderPasskeysView(props, DefaultTemplate as unknown as AdminTemplate)
 }
 
 export default PasskeysView

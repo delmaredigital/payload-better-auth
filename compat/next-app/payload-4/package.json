@@ -1,0 +1,35 @@
+{
+  "name": "payload-better-auth-next-app-payload-4",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@payloadcms/db-sqlite": "4.0.0-beta.15",
+    "@payloadcms/next": "4.0.0-beta.15",
+    "@payloadcms/ui": "4.0.0-beta.15",
+    "payload": "4.0.0-beta.15",
+    "@better-auth/api-key": "1.7.30",
+    "@better-auth/passkey": "1.7.30",
+    "better-auth": "1.7.30",
+    "drizzle-orm": "0.45.2",
+    "graphql": "16.12.0",
+    "next": "16.5.1",
+    "qrcode.react": "4.2.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "5.9.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "sharp"
+    ],
+    "overrides": {
+      "dompurify": "^3.5.0"
+    }
+  }
+}

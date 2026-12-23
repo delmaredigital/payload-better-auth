@@ -1,7 +1,7 @@
 /**
  * What must not work: an API key doing more than its permissions say, a member making
  * themselves an admin, an account deleted halfway, two first admins. On a real database,
- *
+ * the same on Payload 3 and Payload 4.
  */
 import { admin as adminPlugin, jwt } from 'better-auth/plugins'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -386,7 +386,7 @@ describe('sites that differ', () => {
         latePlugins: [(config) => ({
           ...config,
           collections: [...config.collections!, ...Object.entries({
-            forkeys: requirePermission('notes', 'read'), anykey: requireApiKey(),
+            forkeys: requirePermission('notes', 'read'), foranyone: requirePermission('notes', 'read', { allowAnyOwner: true }), anykey: requireApiKey(),
           }).map(([slug, read]) => ({ slug, access: { read }, fields: [] }))],
         })],
       })
@@ -406,15 +406,36 @@ describe('sites that differ', () => {
       await make('organization', { configId: 'teams', organizationId: String(org.id), userId: '1' })
     }, 60_000)
 
-    it('counts for a rule about keys, whatever role its owner has', async () => {
+    it('counts for a rule about keys while its owner may manage keys', async () => {
+      expect(await status('second', '/forkeys')).toBe(200)
       await set(second.id, { role: 'user' })
-      expect([await status('second'), await status('second', '/forkeys'), await status('second', '/anykey')]).toEqual([200, 200, 200])
-      expect(await status('member', '/forkeys')).toBe(200)
+      expect(await status('second', '/forkeys')).toBe(403)
+      // As a member they may still read notes, through a key too.
+      expect([await status('second'), await status('second', '/foranyone'), await status('second', '/anykey')]).toEqual([200, 200, 200])
       await set(second.id, { role: 'admin' })
+      expect(await status('second', '/forkeys')).toBe(200)
+      expect([await status('member', '/forkeys'), await status('member', '/foranyone')]).toEqual([403, 200])
+    })
+
+    it('says once why a key with the permission was refused, and not for other reasons', async () => {
+      vi.resetModules()
+      const { requirePermission: fresh } = await import('../../src/index.js')
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const ask = async (key: string, action: string) => {
+        const headers = new Headers({ 'x-api-key': keys[key] })
+        const { user } = await site.payload.auth({ headers })
+        return fresh('notes', action)({ req: { payload: site.payload, headers, user } } as never)
+      }
+      expect([await ask('second', 'read'), await ask('member', 'write')]).toEqual([true, false])
+      expect(warn).not.toHaveBeenCalled()
+      expect([await ask('member', 'read'), await ask('member', 'read')]).toEqual([false, false])
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toContain('allowAnyOwner: true')
+      warn.mockRestore()
     })
 
     it('stops with a ban of its owner, and works again when that ends', async () => {
-      const all = async () => [await status('second'), await status('second', '/forkeys'), await status('second', '/anykey')]
+      const all = async () => [await status('second'), await status('second', '/forkeys'), await status('second', '/foranyone'), await status('second', '/anykey')]
       for (const [ban, answer] of [
         [{ banned: true, banExpires: null }, 403],
         [{ banned: true, banExpires: new Date(Date.now() + 1e8).toISOString() }, 403],
@@ -422,7 +443,7 @@ describe('sites that differ', () => {
         [{ banned: false, banExpires: null }, 200],
       ] as const) {
         await set(second.id, ban)
-        expect(await all(), JSON.stringify(ban)).toEqual([answer, answer, answer])
+        expect(await all(), JSON.stringify(ban)).toEqual([answer, answer, answer, answer])
         const headers = new Headers({ 'x-api-key': keys.second })
         const owner = enableSessionForAPIKeys && answer === 200 ? expect.objectContaining({ email: second.email }) : null
         expect(await getServerUser(site.payload, headers, { allowTokens: true })).toEqual(owner)
@@ -441,9 +462,26 @@ describe('sites that differ', () => {
     it('stops when its owner is gone', async () => {
       const row = { key: 'x', name: 'left behind', referenceId: '999', configId: 'default' }
       await site.payload.update({ collection: 'apikeys', where: { name: { equals: 'member' } }, data: { referenceId: row.referenceId }, overrideAccess: true })
-      expect([await status('member'), await status('member', '/forkeys'), await status('member', '/anykey')]).toEqual([403, 403, 403])
+      expect([await status('member'), await status('member', '/foranyone'), await status('member', '/anykey')]).toEqual([403, 403, 403])
     })
   })
+
+  it('keeps the api-key configuration that was asked for', async () => {
+    const site = await start('serial', {
+      apiKeyConfigs: [{ configId: 'default', enableSessionForAPIKeys: true }, { configId: 'partners', defaultPrefix: 'partner_' }, { configId: 'teams', references: 'organization', enableMetadata: true }],
+      collections: { organizationApiKeyConfigs: ['teams'] },
+    })
+    const admin = site.browser()
+    const user = await admin.signUp('admin')
+    await site.browser().signUp('second')
+    const { json: org } = await admin.fetch('/auth/organization/create', { body: { name: 'Org', slug: 'org' } })
+    const create = async (body: object) => (await admin.fetch('/auth/api-key/create', { body: { name: 'key', ...body } })).json
+    expect(await create({})).toMatchObject({ configId: 'default', referenceId: String(user.id) })
+    const partner = await create({ configId: 'partners' })
+    expect(partner).toMatchObject({ configId: 'partners', referenceId: String(user.id) })
+    expect(partner.key).toMatch(/^partner_/)
+    expect(await create({ configId: 'teams', organizationId: org.id })).toMatchObject({ configId: 'teams', referenceId: String(org.id) })
+  }, 60_000)
 
   it('lets administrators keep editing where a site has its own rules, and a site let keys in', async () => {
     const site = await start('serial', {
@@ -511,6 +549,9 @@ describe('sites that differ', () => {
 
   it('keeps the generated collections closed where custom rules leave gaps, and to keys always', async () => {
     const site = await start('serial', {
+      plugins: [adminPlugin()],
+      additionalFields: { credits: { type: 'number', input: false, defaultValue: 1 }, since: { type: 'date', input: false, defaultValue: () => new Date() } },
+      usersAccess: { read: isAdminOrSelf(), create: isAdmin(), update: isAdminOrSelf(), delete: isAdmin() },
       collections: { access: { read: ({ req }) => Boolean(req.user) } },
     })
     const [admin, member] = [site.browser(), site.browser()]
@@ -521,5 +562,21 @@ describe('sites that differ', () => {
     expect((await member.fetch('/sessions', { body: { user: user.id, token: 'x', expiresAt: '2100-01-01' } })).status).toBe(403)
     const { json: { key } } = await admin.fetch('/auth/api-key/create', { body: { name: 'key', permissions: { accounts: ['read'] } } })
     expect((await site.browser().fetch('/accounts', { headers: { 'x-api-key': key } })).status).toBe(403)
+
+    // Better Auth says people don't set these themselves, so neither does this collection.
+    await site.payload.update({ collection: 'users', id: user.id, data: { twoFactorEnabled: true, banned: true, banExpires: '2020-01-01T00:00:00.000Z' }, overrideAccess: true })
+    const patch = (body: object) => member.fetch(`/users/${user.id}`, { method: 'PATCH', body })
+    for (const change of [{ twoFactorEnabled: false }, { banned: false, name: 'Mine' }, { credits: 5 }]) {
+      const { status, json } = await patch(change)
+      expect(status).toBe(403)
+      expect(json.errors[0].message).toContain(`You can't change "${Object.keys(change)[0]}"`)
+    }
+    // The admin panel sends the whole form.
+    const { json: form } = await member.fetch(`/users/${user.id}`)
+    expect((await patch({ ...form, name: 'Mine' })).status).toBe(200)
+    expect(await site.payload.findByID({ collection: 'users', id: user.id, overrideAccess: true }))
+      .toMatchObject({ twoFactorEnabled: true, banned: true, name: 'Mine' })
+    await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { banned: false } })
+    expect(await site.payload.findByID({ collection: 'users', id: user.id, overrideAccess: true })).toMatchObject({ banned: false })
   }, 60_000)
 })

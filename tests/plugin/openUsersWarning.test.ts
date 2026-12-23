@@ -78,7 +78,7 @@ describe('the warning about an open users collection', () => {
 describe('the warning about rules that API keys and OAuth tokens pass', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  // What the README taught before 0.15.2.
+  // What the README taught before 0.40.
   const byRole: Access = ({ req }) => (req.user as { role?: string } | null)?.role === 'admin'
   const old = { read: byRole, create: byRole, update: byRole, delete: byRole }
   const ownOrAdmin: Access = ({ req }) => byRole({ req } as never) || (req.user ? { id: { equals: req.user.id } } : false)

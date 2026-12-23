@@ -22,7 +22,7 @@ import {
 import type { ApiKeyPermissionsConfig } from '../types/apiKey.js'
 import { getRoleField, hasAnyRole, normalizeRoles } from '../utils/access.js'
 import { leaveRecordsToUser } from '../adapter/deleteUser.js'
-import { warnAboutOpenRules } from './startupChecks.js'
+import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
 import { isAnyBanned, isBanned, peopleBehind, withoutBannedSession } from '../utils/ban.js'
@@ -270,6 +270,8 @@ type AuthApi = {
       name?: string
       expiresIn?: number
       userId: string
+      configId?: string
+      organizationId?: string
       prefix?: string
       metadata?: Record<string, unknown>
       permissions?: Record<string, string[]>
@@ -366,6 +368,9 @@ async function handleApiKeyCreate(
       body: {
         name: body.name as string | undefined,
         userId: session.user.id,
+        configId: body.configId as string | undefined,
+        // For a configuration whose keys belong to organizations.
+        organizationId: organizationId ? String(organizationId) : undefined,
         expiresIn: body.expiresIn as number | undefined,
         prefix: body.prefix as string | undefined,
         permissions: permissions && Object.keys(permissions).length > 0 ? permissions : undefined,
@@ -635,6 +640,14 @@ function generateAuthEndpoints(basePath: string, adminOptions?: BetterAuthPlugin
   }))
 }
 
+const PACKAGE = '@delmaredigital/payload-better-auth'
+
+/**
+ * Where the plugin's own components load from. Payload 4 has its own entries: the
+ * admin template lives in another package there, and Next.js is optional.
+ */
+const forMajor = payloadMajor === 3 ? '' : '/payload-4'
+
 /**
  * Injects admin components into the Payload config when disableLocalStrategy is detected.
  */
@@ -659,7 +672,7 @@ function injectAdminComponents(
   const logoutButton = adminOptions.disableLogoutButton
     ? (existingComponents.logout as { Button?: string })?.Button
     : adminOptions.logoutButtonComponent ??
-      '@delmaredigital/payload-better-auth/components#LogoutButton'
+      `${PACKAGE}/components${forMajor}#LogoutButton`
 
   // Build beforeLogin config. Payload renders `beforeLogin` inside its OWN
   // login view — which this plugin replaces below unless `disableLoginView` is
@@ -690,7 +703,7 @@ function injectAdminComponents(
           ? existingBeforeLogin
           : [existingBeforeLogin]),
         adminOptions.beforeLoginComponent ??
-          '@delmaredigital/payload-better-auth/components#BeforeLogin',
+          `${PACKAGE}/components${forMajor}#BeforeLogin`,
       ]
     : existingBeforeLogin
 
@@ -702,7 +715,7 @@ function injectAdminComponents(
     : {
         Component:
           adminOptions.loginViewComponent ??
-          '@delmaredigital/payload-better-auth/rsc#LoginViewWrapper',
+          `${PACKAGE}/rsc${forMajor}#LoginViewWrapper`,
         path: '/login' as const,
       }
 
@@ -778,7 +791,7 @@ function injectManagementComponents(
 
   if (enabledPlugins.hasApiKey) {
     managementViews.securityApiKeys = {
-      Component: '@delmaredigital/payload-better-auth/rsc/api-key#ApiKeysView',
+      Component: `${PACKAGE}/rsc/api-key${forMajor}#ApiKeysView`,
       path: paths.apiKeys,
     }
   }
@@ -790,7 +803,7 @@ function injectManagementComponents(
           ? existingAfterNavLinks
           : [existingAfterNavLinks]),
         {
-          path: '@delmaredigital/payload-better-auth/components/management#SecurityNavLinks',
+          path: `${PACKAGE}/components/management#SecurityNavLinks`,
           clientProps: {
             showApiKeys: enabledPlugins.hasApiKey,
           },
@@ -813,7 +826,7 @@ function injectManagementComponents(
       label: 'Two-Factor Authentication',
       admin: {
         components: {
-          Field: '@delmaredigital/payload-better-auth/components#TwoFactorField',
+          Field: `${PACKAGE}/components${forMajor}#TwoFactorField`,
         },
       },
     })
@@ -826,7 +839,7 @@ function injectManagementComponents(
       label: 'Passkeys',
       admin: {
         components: {
-          Field: '@delmaredigital/payload-better-auth/components/passkey#PasskeysField',
+          Field: `${PACKAGE}/components/passkey#PasskeysField`,
         },
       },
     })
@@ -905,7 +918,9 @@ export function createBetterAuthPlugin(
   // Store API key permissions config for access by management views
   apiKeyPermissionsConfig = options.admin?.apiKey
 
-  return (incomingConfig) => {
+  return (siteConfig) => {
+    const incomingConfig = refuseAnotherPayload(siteConfig)
+
     // Inject admin components if enabled
     let config =
       autoInjectAdminComponents
@@ -926,7 +941,7 @@ export function createBetterAuthPlugin(
         betterAuth: {
           ...(config.custom?.betterAuth as Record<string, unknown> | undefined),
           authBasePath,
-          // `requirePermission` reads it: whose tokens count.
+          // `requirePermission` reads it: whose keys and tokens count.
           apiKeyRole: options.admin?.apiKey?.requiredRole ?? options.admin?.login?.requiredRole ?? 'admin',
         },
       },

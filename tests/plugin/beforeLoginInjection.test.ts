@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createBetterAuthPlugin } from '../../src/plugin/index.js'
 import type { Config } from 'payload'
+import { onPayload4 } from '../setup/major.js'
 
-const BEFORE_LOGIN = '@delmaredigital/payload-better-auth/components#BeforeLogin'
+const BEFORE_LOGIN = `@delmaredigital/payload-better-auth/components${onPayload4 ? '/payload-4' : ''}#BeforeLogin`
 
 const baseConfig = () =>
   ({
