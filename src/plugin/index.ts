@@ -25,7 +25,7 @@ import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
-import { isBanned } from '../utils/keyOwner.js'
+import { isAnyBanned, isBanned, peopleBehind } from '../utils/ban.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -518,14 +518,16 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
       const basePath = ((auth.options as { basePath?: string } | undefined)?.basePath ?? '/api/auth').replace(/\/+$/, '')
       const authPath = route.startsWith(`${basePath}/`) ? route.slice(basePath.length) : route
       const readsSession = req.method === 'GET' && authPath === '/get-session'
-      const viaApiKey = await isApiKeyRequest(auth, {
-        headers: request.headers,
-        path: authPath,
-        request,
-        body: parsedBody,
-        query: Object.fromEntries(url.searchParams),
-      })
-      if (viaApiKey && !readsSession) {
+      if (
+        !readsSession &&
+        (await isApiKeyRequest(auth, {
+          headers: request.headers,
+          path: authPath,
+          request,
+          body: parsedBody,
+          query: Object.fromEntries(url.searchParams),
+        }))
+      ) {
         return new Response(
           JSON.stringify({ error: 'Forbidden: API keys cannot be used here. Sign in instead.' }),
           { status: 403, headers: { 'Content-Type': 'application/json' } }
@@ -609,9 +611,9 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
 
       const response = await auth.handler(request)
 
-      if (viaApiKey && response.ok) {
-        const session = (await response.clone().json().catch(() => null)) as { user?: unknown } | null
-        if (isBanned(session?.user)) return Response.json(null)
+      if (readsSession && response.ok) {
+        const session = (await response.clone().json().catch(() => null)) as Parameters<typeof peopleBehind>[0]
+        if (await isAnyBanned(req.payload, auth, peopleBehind(session))) return Response.json(null)
       }
       return response
     } catch (error) {
@@ -1262,7 +1264,7 @@ export function betterAuthStrategy(
                   depth: 0,
                 })
 
-                if (users.docs.length > 0 && !isBanned(users.docs[0], auth)) {
+                if (users.docs.length > 0 && !isBanned(auth, users.docs[0])) {
                   // Extract org context and scopes from JWT claims
                   const oauthOrgId = (jwtPayload as Record<string, unknown>).organizationId
                   const oauthScopes = typeof jwtPayload.scope === 'string'
@@ -1328,6 +1330,12 @@ export function betterAuthStrategy(
         })
 
         if (users.docs.length === 0) {
+          return { ...(responseHeadersResult ?? {}), user: null }
+        }
+
+        // An administrator who takes over someone's session must not be banned either.
+        const [, impersonatedBy] = peopleBehind(sessionData)
+        if (isBanned(auth, users.docs[0]) || (await isAnyBanned(payload, auth, [impersonatedBy]))) {
           return { ...(responseHeadersResult ?? {}), user: null }
         }
 
@@ -1400,9 +1408,6 @@ export function betterAuthStrategy(
         // it knows which headers or getter the site configured. Without a plugin to ask,
         // the usual headers count when they lead to a key's row.
         const viaApiKey = await isApiKeyRequest(auth, { headers, path: '/get-session' })
-        if (viaApiKey && isBanned(users.docs[0], auth)) {
-          return { ...(responseHeadersResult ?? {}), user: null }
-        }
         let apiKeyScopes: string[] | undefined = viaApiKey ? unknownScopes() : undefined
         const mayBeApiKey = viaApiKey ?? Boolean(headers.get('x-api-key') || headers.get('authorization'))
         const sessionId = (sessionData.session as Record<string, unknown> | null)?.id

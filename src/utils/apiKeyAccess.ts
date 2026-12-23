@@ -24,7 +24,8 @@ import type { Access, PayloadRequest } from 'payload'
 import type { PayloadWithAuth } from '../types/betterAuth.js'
 import { getRoleField, hasAnyRole, normalizeRoles } from './access.js'
 import { isSessionUser, scopesOf, scopeSatisfies } from './credential.js'
-import { isBanned, personOfKey } from './keyOwner.js'
+import { isBanned } from './ban.js'
+import { personOfKey } from './keyOwner.js'
 import { scopesAreUnknown } from './apiKeyRequest.js'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -176,7 +177,7 @@ async function ownerMay(req: PayloadRequest, apiKey: string | null, anyone: bool
   const { betterAuth } = req.payload as PayloadWithAuth
   const person = await personOfKey(req.payload, betterAuth, key)
   if (person === undefined) return true
-  return person !== null && !isBanned(person, betterAuth) && (anyone || managesKeys(req, person))
+  return person !== null && !isBanned(betterAuth, person) && (anyone || managesKeys(req, person))
 }
 
 type Has = (resource: string, action: string) => Promise<boolean>

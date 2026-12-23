@@ -1,34 +1,6 @@
-/**
- * Who stands behind an API key or an OAuth access token, and may they still use the site?
- *
- * Better Auth asks about a ban when someone signs in, and ends their sessions when an
- * administrator bans them. Keys and tokens keep working, so whoever accepts one asks here.
- */
-import type { BasePayload, CollectionSlug } from 'payload'
-import { getAuthTables } from 'better-auth/db'
-
-/** Is this user banned right now? The rule of Better Auth's admin plugin: a ban can have an end. */
-export function isBanned(user: unknown, auth?: unknown): boolean {
-  if (typeof user !== 'object' || user === null) return false
-  const { banned = 'banned', banExpires = 'banExpires' } = banFields(auth)
-  const { [banned]: isBanned, [banExpires]: ends } = user as Record<string, unknown>
-  return Boolean(isBanned) && !(ends && new Date(ends as string).getTime() < Date.now())
-}
-
-/** A site can store both fields under names of its own. */
-function banFields(auth: unknown): { banned?: string; banExpires?: string } {
-  const { options } = (auth ?? {}) as { options?: Parameters<typeof getAuthTables>[0] }
-  if (!options) return {}
-  const { fields = {} } = getAuthTables(options).user ?? {}
-  return { banned: fields.banned?.fieldName, banExpires: fields.banExpires?.fieldName }
-}
-
-/** The collection people sign in to with Better Auth. */
-export function usersSlug(payload: BasePayload): CollectionSlug {
-  const { collections = [], admin } = payload.config ?? {}
-  const users = collections.find(({ auth }) => auth?.strategies?.some(({ name }) => name === 'better-auth'))
-  return (users?.slug ?? admin?.user ?? 'users') as CollectionSlug
-}
+/** Whose API key is it: a person's, or an organization's? */
+import type { BasePayload } from 'payload'
+import { usersSlug } from './ban.js'
 
 const organizationConfigs = new WeakMap<object, Map<string, Promise<boolean>>>()
 

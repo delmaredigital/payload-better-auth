@@ -7,7 +7,7 @@ import type { Access } from 'payload'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { allowSessionOrPermission, getServerSession, hasRole, isAdminOrSelf, requirePermission } from '../../src/index.js'
 import { oauthPlugins, registerApp } from './oauthApp.js'
-import { ORIGIN, startSite, type Browser, type IDType } from './site.js'
+import { ORIGIN, PASSWORD, startSite, type Browser, type IDType } from './site.js'
 
 type Site = Awaited<ReturnType<typeof startSite>>
 
@@ -160,6 +160,9 @@ describe.each(['serial', 'uuid'] as IDType[])('OAuth access tokens with %s ids',
     await ban({ banned: true, banExpires: new Date(Date.now() - 1e4).toISOString() })
     expect(await read()).toBe(200)
     await ban({ banned: false, banExpires: null })
+    // The ban ended their session as well. Better Auth clears the old cookie when it sees it.
+    await member.fetch('/auth/get-session')
+    expect((await member.fetch('/auth/sign-in/email', { body: { email: memberUser.email, password: PASSWORD } })).status).toBe(200)
   })
 
   it('need the resource of this site, which an older app gets by a link', async () => {

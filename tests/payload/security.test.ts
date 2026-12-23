@@ -524,7 +524,7 @@ describe('sites that differ', () => {
     expect((await site.browser().fetch('/accounts', { headers: { 'x-api-key': key } })).status).toBe(403)
 
     // Better Auth says people don't set these themselves, so neither does this collection.
-    await site.payload.update({ collection: 'users', id: user.id, data: { twoFactorEnabled: true, banned: true }, overrideAccess: true })
+    await site.payload.update({ collection: 'users', id: user.id, data: { twoFactorEnabled: true, banned: true, banExpires: '2020-01-01T00:00:00.000Z' }, overrideAccess: true })
     const patch = (body: object) => member.fetch(`/users/${user.id}`, { method: 'PATCH', body })
     for (const change of [{ twoFactorEnabled: false }, { banned: false, name: 'Mine' }, { credits: 5 }]) {
       const { status, json } = await patch(change)

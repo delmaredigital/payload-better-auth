@@ -20,7 +20,7 @@ Now both do what their scopes or permissions name, and nothing else:
 - Every Better Auth endpoint except `GET /get-session` answers 403 to an API key. OAuth tokens were never accepted there, apart from the endpoints that are part of OAuth, such as userinfo, which work as before.
 - `getServerSession()` and `getServerUser()` return `null` for them.
 - `requirePermission()` and the other permission helpers now read OAuth scopes too: `posts:read` works the same in a key and in a token. Neither gets more than its owner: `requirePermission()` accepts keys and tokens only from people who may manage API keys, and `allowSessionOrPermission()` from everyone. So an admin's key stops there when its owner is no longer an admin. Keys of an organization work as before.
-- Keys and tokens of a banned user, or of one who no longer exists, are refused. Better Auth checks a ban only at sign-in. They work again when the ban ends.
+- Keys and tokens of a banned user, or of one who no longer exists, are refused. They work again when the ban ends.
 - A token that an app got for itself, without a person, signs nobody in.
 
 Payload's own `GET /api/users/me` follows the `read` rule of your users collection, so with `isAdminOrSelf()` it now answers 403 to keys and tokens. An app that wants to know who it acts for can ask `/api/auth/oauth2/userinfo`.
@@ -39,6 +39,7 @@ If you are no OAuth provider and don't set `enableSessionForAPIKeys`, nothing ch
 ### Security
 
 - **Check your users collection.** The quick start showed one without `create`, `update` and `delete` rules, and Payload opens an operation without a rule to every signed-in user. Anyone could give themselves the admin role through Payload's API. Copy the rules from the [quick start](https://plugins.delmaredigital.com/docs/better-auth/quick-start#step-2-users-collection), then check who has the admin role. The plugin now tries the rules at every start, after all other plugins have run, and warns when an ordinary user could change their own role, or change, delete or add other users.
+- **Setting `banned` through Payload now bans.** With Better Auth's `admin()` plugin, only a ban through Better Auth ended someone's sessions. When an admin ticked `banned` in the admin panel, or an API call or a hook of yours set it, that person stayed signed in. Now their sessions end in the same transaction, and Payload and the session helpers refuse them whatever they sign in with. That also goes for an admin who is banned while impersonating someone. A ban that has ended doesn't count. Sites without the `admin()` plugin see no change.
 - When several people sign up at the same moment on an empty Postgres database, only one becomes an admin. Before, each of them could.
 - An operation you leave out of the `access` option of `betterAuthCollections()` is now for admins. Before, it was open to every signed-in user.
 - People can't change fields with `input: false` on their own record through Payload. That includes `twoFactorEnabled`, `banned` and **your own `additionalFields` with `input: false`**, whatever your `access.update` allows. Better Auth already refused this. The request fails with a 403 that names the field. Admins still can. If people should edit a field of yours, remove its `input: false`.
