@@ -42,7 +42,7 @@ Security fixes. The database schema and the versions you need of Payload, Better
 **For banned people**, on sites with the `admin()` plugin:
 
 - Their API keys and OAuth tokens stop, and work again when the ban ends.
-- Setting `banned` through Payload ends their sessions in the same transaction, and Payload and the session helpers refuse them. An admin who is banned while impersonating someone loses that session too. On these sites, requests to Better Auth no longer use its `cookieCache`, which could keep a banned person signed in: it reads the session from the database.
+- Setting `banned` through Payload takes effect at once: Payload, Better Auth's endpoints and the session helpers treat the person as signed out until the ban ends, and so an admin who is impersonating someone. Their session row stays, and works again after the ban.
 
 **For deleting a user:**
 
