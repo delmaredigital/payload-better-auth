@@ -3,6 +3,7 @@ import type { AdminTemplate } from './adminTemplate.js'
 import { getVisibleEntities } from '@payloadcms/ui/shared'
 import { ApiKeysManagementClient, type OrganizationOption } from '../ApiKeysManagementClient.js'
 import { getApiKeyPermissionsConfig } from '../../../plugin/index.js'
+import { isApiKeyUser } from '../../../utils/access.js'
 import { generateCollectionPermissions } from '../../../utils/generatePermissions.js'
 
 export type ApiKeysViewProps = AdminViewProps
@@ -79,7 +80,7 @@ export async function renderApiKeysView(
   )
 
   // Fetch user's organizations if the organization plugin is in use
-  const userId = req.user?.id
+  const userId = isApiKeyUser(req.user) ? undefined : req.user?.id
   const organizations = userId
     ? await getUserOrganizations(payload, userId)
     : []

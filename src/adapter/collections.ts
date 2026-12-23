@@ -8,14 +8,19 @@ import type {
   Config,
   CollectionConfig,
   Field,
+  FieldAccess,
   Plugin,
   CollectionBeforeChangeHook,
   CollectionAfterChangeHook,
+  PayloadRequest,
 } from 'payload'
+import { sql } from 'drizzle-orm'
 import type { BetterAuthOptions } from 'better-auth'
 import { getAuthTables } from 'better-auth/db'
 import type { FirstUserAdminOptions } from '../utils/firstUserAdmin.js'
-import { isAdmin, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
+import { isAdmin, isAdminField, isApiKeyUser, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
+import { deleteUserRecords, userRecords, type DeleteUserOptions } from './deleteUser.js'
+import { postgresTransaction } from './transaction.js'
 
 export type { FirstUserAdminOptions }
 
@@ -41,6 +46,8 @@ export type BetterAuthCollectionsOptions = {
   /**
    * Custom access control for generated collections.
    * By default, only admins can read/delete, and create/update are disabled.
+   * An operation you leave out keeps its default. Requests made with an API key
+   * are refused whatever the rules say; `customizeCollection` has the last word.
    */
   access?: CollectionConfig['access']
 
@@ -139,6 +146,17 @@ export type BetterAuthCollectionsOptions = {
    * @default true
    */
   secureSecretFields?: boolean | Record<string, string[]>
+
+  /**
+   * Deleting a user also deletes their API keys. A key names its owner, a user or an
+   * organization, by id only. If you gave an api-key configuration
+   * `references: 'organization'`, list its `configId` here, so a user's deletion never
+   * takes the keys of an organization that happens to have the same serial id.
+   * `[]` says that every key belongs to a user.
+   *
+   * Without it, deleting a user stops with an error when it can't tell.
+   */
+  organizationApiKeyConfigs?: string[]
 
   /**
    * Customize a generated collection before it's added to config.
@@ -250,6 +268,25 @@ function compareCreated(
   return ai < bi ? -1 : ai > bi ? 1 : 0
 }
 
+/** The admin this process bootstrapped, per site, for databases without transactions. */
+const firstAdmins = new WeakMap<object, string>()
+
+/**
+ * Two transactions don't see each other's new user, so both would count none. On
+ * Postgres, hold a lock until this one ends: whoever waited for it counts again and finds
+ * the user the other one committed.
+ *
+ * @returns Whether there may be something new to count
+ */
+async function waitForOtherFirstUsers(req: PayloadRequest): Promise<boolean> {
+  const transactionID = await req.transactionID
+  if (!transactionID || req.payload.db?.name !== 'postgres') return false
+  await postgresTransaction(req.payload.db, transactionID).execute(
+    sql`select pg_advisory_xact_lock(hashtext('@delmaredigital/payload-better-auth'), hashtext('first admin'))`
+  )
+  return true
+}
+
 /**
  * Creates the first-user-admin hooks.
  *
@@ -261,9 +298,11 @@ function compareCreated(
  *   role is ignored and `defaultRole` is assigned. This closes the
  *   privilege-escalation path where a client POSTs `{ role: 'admin' }` to the
  *   sign-up endpoint.
- * - `afterChange` resolves a concurrent-first-signup race: if this user was
- *   bootstrap-assigned admin but other admins now exist, only the canonical
- *   first admin is kept and the rest are demoted. Only bootstrap-assigned
+ * - On Postgres, sign-ups that find no users wait for each other, so only the
+ *   first of them is bootstrapped.
+ * - `afterChange` resolves the same race on databases without transactions: if
+ *   this user was bootstrap-assigned admin but other admins now exist, only the
+ *   canonical first admin is kept and the rest are demoted. Only bootstrap-assigned
  *   admins (flagged per create via context and req.context) are ever demoted,
  *   so admins created deliberately by an existing admin are never touched.
  * - Nested Local API calls share the request's transaction. Failures inside
@@ -294,12 +333,12 @@ export function createFirstUserAdminHooks(
     const resolvedRole = byAdmin ? (data[roleField] ?? defaultRole) : defaultRole
     const inTransaction = Boolean(req.transactionID)
 
+    const countUsers = async () =>
+      (await req.payload.count({ collection: usersSlug, overrideAccess: true, req })).totalDocs
+
     try {
-      const { totalDocs } = await req.payload.count({
-        collection: usersSlug,
-        overrideAccess: true,
-        req,
-      })
+      let totalDocs = await countUsers()
+      if (totalDocs === 0 && await waitForOtherFirstUsers(req)) totalDocs = await countUsers()
 
       if (totalDocs === 0) {
         // Bootstrap the first user as admin; mark so afterChange can resolve
@@ -345,13 +384,17 @@ export function createFirstUserAdminHooks(
         overrideAccess: true,
         req,
       })
-      if (admins.docs.length <= 1) return doc
-
-      // Keep only the canonical first admin; demote this one if it isn't it.
-      const keep = [...(admins.docs as Array<{ id: unknown; createdAt?: unknown }>)].sort(
+      // Keep only the canonical first admin; demote this one if it isn't it. Sign-ups can
+      // finish in another order than they started, so `createdAt` alone could name two:
+      // within one process, the first to get here stays the one.
+      const known = firstAdmins.get(req.payload)
+      const [first] = [...(admins.docs as Array<{ id: unknown; createdAt?: unknown }>)].sort(
         compareCreated
-      )[0]
-      if (String(keep.id) === String(doc.id)) return doc
+      )
+      const keep = admins.docs.some(({ id }) => String(id) === known) ? known : String(first?.id)
+      if (keep && !inTransaction) firstAdmins.set(req.payload, keep)
+      if (admins.docs.length <= 1) return doc
+      if (keep === String(doc.id)) return doc
 
       await req.payload.update({
         collection: usersSlug,
@@ -398,6 +441,17 @@ function injectFirstUserAdminHook(
         ...(Array.isArray(existingAfter) ? existingAfter : [existingAfter]),
         after,
       ],
+    },
+  }
+}
+
+/** After the site's own hooks: they may still refuse, or clean up what stands in the way. */
+function injectDeleteHook(collection: CollectionConfig, options: DeleteUserOptions): CollectionConfig {
+  return {
+    ...collection,
+    hooks: {
+      ...collection.hooks,
+      beforeDelete: [...(collection.hooks?.beforeDelete ?? []), deleteUserRecords(options)],
     },
   }
 }
@@ -592,7 +646,7 @@ function generateCollection(
 
   // Default access: admin-only read/delete, disabled manual create/update via admin UI
   // The adapter uses overrideAccess: true for programmatic operations from Better Auth
-  const defaultAccess: CollectionConfig['access'] = {
+  const defaultAccess: NonNullable<CollectionConfig['access']> = {
     read: isAdmin(),
     create: () => false, // Manual creation disabled - Better Auth manages these
     update: () => false, // Manual update disabled - Better Auth manages these
@@ -608,7 +662,7 @@ function generateCollection(
       group: adminGroup,
       description: `Auto-generated from Better Auth schema (${modelKey})`,
     },
-    access: customAccess ?? defaultAccess,
+    access: refuseApiKeys(withDefaults(customAccess, defaultAccess)),
     fields,
     ...(indexes.length > 0 && { indexes }),
     timestamps: true,
@@ -626,6 +680,25 @@ function generateCollection(
     // `authorship` set through `customizeCollection` still wins.
     ...({ authorship: false } as object),
   }
+}
+
+type CollectionAccess = NonNullable<CollectionConfig['access']>
+
+/** Payload opens an operation without a rule to every signed-in user, which these collections can't afford. */
+function withDefaults(access: CollectionAccess | undefined, defaults: CollectionAccess): CollectionAccess {
+  const given = Object.entries(access ?? {}).filter(([, rule]) => rule !== undefined)
+  return { ...defaults, ...Object.fromEntries(given) }
+}
+
+/** No API key reads or changes sessions, accounts or keys, whoever owns it and whatever its permissions name. */
+function refuseApiKeys(access: CollectionAccess): CollectionAccess {
+  type Rule = (args: { req: PayloadRequest }) => unknown
+  return Object.fromEntries(
+    Object.entries(access as Record<string, Rule>).map(([operation, rule]) => [
+      operation,
+      (args: { req: PayloadRequest }) => (isApiKeyUser(args.req.user) ? false : rule(args)),
+    ])
+  )
 }
 
 /**
@@ -771,6 +844,16 @@ function withRoleFieldSaveToJWT(fields: Field[], roleField: string): Field[] {
 }
 
 /**
+ * Better Auth marks what people may not set themselves with `input: false`: whether their
+ * second factor is on, whether they are banned. A collection that lets people update
+ * their own record must not let them switch those either.
+ */
+function notOnOwnRecord(adminRoles: string[]): FieldAccess {
+  const isAdministrator = isAdminField({ adminRoles })
+  return (args) => String(args.req.user?.id) !== String(args.id) || isAdministrator(args)
+}
+
+/**
  * Augment an existing collection with missing fields from Better Auth schema.
  * This ensures user-defined collections (like 'users') get plugin fields automatically.
  */
@@ -781,7 +864,8 @@ export function augmentCollectionWithMissingFields(
   modelKey: string,
   configureSaveToJWT = true,
   secretFields?: string[],
-  roleField: string = DEFAULT_ROLE_FIELD
+  roleField: string = DEFAULT_ROLE_FIELD,
+  adminRoles: string[] = ['admin']
 ): CollectionConfig {
   const existingFieldNames = getExistingFieldNames(collection.fields)
   const missingFields: Field[] = []
@@ -847,6 +931,7 @@ export function augmentCollectionWithMissingFields(
           description: `Auto-added by Better Auth (${fieldKey})`,
           ...(isReadOnly && { readOnly: true }),
         },
+        ...(modelKey === 'user' && fieldDef.input === false && { access: { update: notOnOwnRecord(adminRoles) } }),
         ...(saveToJWT !== undefined && { saveToJWT }),
       }
 
@@ -950,6 +1035,7 @@ export function betterAuthCollections(
     acknowledgeRoleGuardDisabled = false,
     roleField: roleFieldOption,
     secureSecretFields,
+    organizationApiKeyConfigs,
     customizeCollection,
   } = options
 
@@ -985,6 +1071,16 @@ export function betterAuthCollections(
       ? pluralize(userTable?.modelName ?? 'user')
       : (userTable?.modelName ?? 'user')
 
+    const slugOf = (modelName: string) => (usePlural ? pluralize(modelName) : modelName)
+    const deleteOptions: DeleteUserOptions = {
+      records: userRecords(tables, slugOf),
+      apiKeys: tables.apikey && {
+        collection: slugOf(tables.apikey.modelName ?? 'apikey'),
+        organizations: tables.organization && slugOf(tables.organization.modelName ?? 'organization'),
+        organizationConfigs: organizationApiKeyConfigs,
+      },
+    }
+
     // Security reminder: with firstUserAdmin disabled, the plugin's role-forcing
     // guard is NOT injected into the user collection, so the consumer must
     // constrain create access themselves. Otherwise Payload's auto-REST exposes
@@ -1018,12 +1114,17 @@ export function betterAuthCollections(
           modelKey,
           configureSaveToJWT,
           secretFieldsByModel?.[modelKey],
-          roleField
+          roleField,
+          ['admin', firstUserAdminOptions?.adminRole ?? 'admin']
         )
 
         // Inject first-user-admin hook for user collection
         if (modelKey === 'user' && firstUserAdminOptions) {
           augmented = injectFirstUserAdminHook(augmented, firstUserAdminOptions, usersSlug)
+        }
+
+        if (modelKey === 'user') {
+          augmented = injectDeleteHook(augmented, deleteOptions)
         }
 
         if (augmented !== existingCollection) {
@@ -1058,6 +1159,9 @@ export function betterAuthCollections(
       // Inject first-user-admin hook for user collection
       if (modelKey === 'user' && firstUserAdminOptions) {
         collection = injectFirstUserAdminHook(collection, firstUserAdminOptions, usersSlug)
+      }
+      if (modelKey === 'user') {
+        collection = injectDeleteHook(collection, deleteOptions)
       }
 
       // Apply customization callback if provided

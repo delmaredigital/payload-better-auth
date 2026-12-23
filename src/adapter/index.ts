@@ -7,6 +7,7 @@
  * @packageDocumentation
  */
 
+import { hookTakesRecords } from './deleteUser.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   createAdapterFactory,
@@ -945,6 +946,10 @@ export function payloadAdapter({
               debugLog('deleteMany', { collection, model, where })
             }
 
+            if (!scope && hookTakesRecords() && [getCollection('session'), getCollection('account')].includes(collection)) {
+              return 0
+            }
+
             const payloadWhere = convertWhereToPayload(where)
 
             const result = await bulk(req => payload.delete({
@@ -954,12 +959,13 @@ export function payloadAdapter({
               overrideAccess: true,
             }))
 
-            const deleteErrors = (result as { errors?: unknown[] }).errors
+            const deleteErrors = (result as { errors?: { message?: string }[] }).errors
             if (deleteErrors && deleteErrors.length > 0) {
               console.error('[payload-adapter] deleteMany partial failure:', {
                 model,
                 failed: deleteErrors.length,
                 succeeded: result.docs.length,
+                reason: deleteErrors[0]?.message,
               })
             }
 

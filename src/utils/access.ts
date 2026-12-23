@@ -7,17 +7,22 @@
  *
  * @example
  * ```ts
- * import { isAdmin, isAdminOrSelf } from '@delmaredigital/payload-better-auth'
+ * import { canUpdateOwnFields, isAdmin, isAdminOrSelf } from '@delmaredigital/payload-better-auth'
  *
  * export const Users: CollectionConfig = {
  *   slug: 'users',
  *   access: {
  *     read: isAdminOrSelf({ adminRoles: ['admin', 'editor'] }),
- *     update: isAdminOrSelf({ adminRoles: ['admin'] }),
- *     delete: isAdmin({ adminRoles: ['admin'] }),
+ *     create: isAdmin(),
+ *     update: canUpdateOwnFields({ allowedFields: ['name'] }),
+ *     delete: isAdmin(),
  *   },
  * }
  * ```
+ *
+ * Every helper here refuses a request made with an API key, whoever owns the key:
+ * a key may do what its permissions say, which is what `requirePermission` checks.
+ * `allowApiKeys: true` turns that off for one rule.
  */
 
 import type { Access, FieldAccess, PayloadRequest } from 'payload'
@@ -26,7 +31,16 @@ import type { Access, FieldAccess, PayloadRequest } from 'payload'
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type RoleCheckConfig = {
+export type ApiKeyOptIn = {
+  /**
+   * Also accept requests made with an API key, as if its owner had signed in.
+   * The key's permissions are NOT checked: any key of a matching user passes.
+   * @default false
+   */
+  allowApiKeys?: boolean
+}
+
+export type RoleCheckConfig = ApiKeyOptIn & {
   /**
    * Roles considered admin roles.
    * @default ['admin']
@@ -39,6 +53,9 @@ export type RoleCheckConfig = {
    */
   roleField?: string
 }
+
+/** Options for the helpers that take their roles as the first argument. */
+export type RoleAccessOptions = ApiKeyOptIn & Pick<RoleCheckConfig, 'roleField'>
 
 export type SelfAccessConfig = RoleCheckConfig & {
   /**
@@ -89,6 +106,35 @@ function roleFieldFor(req: PayloadRequest, explicit?: string): string {
   return explicit || getRoleField(req.payload?.config)
 }
 
+/** The third argument of the role helpers was the role field alone before it took options. */
+function roleOptions(options: string | RoleAccessOptions | undefined): RoleAccessOptions {
+  return typeof options === 'string' ? { roleField: options } : (options ?? {})
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// API Keys
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Was this user authenticated with an API key rather than a session?
+ *
+ * `betterAuthStrategy` puts `apiKeyScopes` on the user of every API key request
+ * (`[]` for a key without permissions) and on no other. Use it in your own rules:
+ * `req.user.role` is the role of the key's owner, not something the key was given.
+ */
+export function isApiKeyUser(user: unknown): boolean {
+  return (
+    typeof user === 'object' &&
+    user !== null &&
+    (user as { apiKeyScopes?: unknown }).apiKeyScopes !== undefined
+  )
+}
+
+/** The user a rule may rely on: nobody, when an API key made the request and the rule didn't allow those. */
+function sessionUser(req: PayloadRequest, { allowApiKeys = false }: ApiKeyOptIn): PayloadRequest['user'] {
+  return !allowApiKeys && isApiKeyUser(req.user) ? null : req.user
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Role Checking Utilities
 // ─────────────────────────────────────────────────────────────────────────────
@@ -125,7 +171,8 @@ export function normalizeRoles(role: unknown): string[] {
  *
  * @param user - The user object
  * @param roles - Roles to check for
- * @param roleField - User property holding the role(s) (default: `'role'`)
+ * @param options - User property holding the role(s) (default: `'role'`), or `{ roleField, allowApiKeys }`.
+ *   A user authenticated with an API key has no roles here unless `allowApiKeys` is set.
  * @returns True if user has at least one matching role
  *
  * @example
@@ -139,9 +186,9 @@ export function normalizeRoles(role: unknown): string[] {
 export function hasAnyRole(
   user: object | null | undefined,
   roles: string[],
-  roleField: string = DEFAULT_ROLE_FIELD
+  options?: string | RoleAccessOptions
 ): boolean {
-  const userRoles = readUserRoles(user, roleField)
+  const userRoles = readUserRoles(user, roleOptions(options))
   return userRoles.some((role) => roles.includes(role))
 }
 
@@ -150,7 +197,8 @@ export function hasAnyRole(
  *
  * @param user - The user object
  * @param roles - Roles to check for
- * @param roleField - User property holding the role(s) (default: `'role'`)
+ * @param options - User property holding the role(s) (default: `'role'`), or `{ roleField, allowApiKeys }`.
+ *   A user authenticated with an API key has no roles here unless `allowApiKeys` is set.
  * @returns True if user has all matching roles
  *
  * @example
@@ -163,18 +211,27 @@ export function hasAnyRole(
 export function hasAllRoles(
   user: object | null | undefined,
   roles: string[],
-  roleField: string = DEFAULT_ROLE_FIELD
+  options?: string | RoleAccessOptions
 ): boolean {
-  const userRoles = readUserRoles(user, roleField)
+  const userRoles = readUserRoles(user, roleOptions(options))
   if (userRoles.length === 0) return false
   return roles.every((role) => userRoles.includes(role))
 }
 
-/** The user's roles under `roleField`, normalized; empty when absent. */
-function readUserRoles(user: object | null | undefined, roleField: string): string[] {
-  if (!user) return []
+/** The user's roles under `roleField`, normalized; empty when absent, or when an API key stands in for the user. */
+function readUserRoles(
+  user: object | null | undefined,
+  { roleField = DEFAULT_ROLE_FIELD, allowApiKeys = false }: RoleAccessOptions
+): string[] {
+  if (!user || (!allowApiKeys && isApiKeyUser(user))) return []
   return normalizeRoles((user as Record<string, unknown>)[roleField])
 }
+
+/**
+ * Rules made by helpers that let a user who isn't an admin change every field of a
+ * record. The startup check on the users collection looks for them.
+ */
+export const opensToMembers = new WeakSet<object>()
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Access Control Functions
@@ -191,10 +248,10 @@ function readUserRoles(user: object | null | undefined, roleField: string): stri
 export function hasAdminRoles(
   config: RoleCheckConfig = {}
 ): (args: { req: PayloadRequest }) => boolean {
-  const { adminRoles = ['admin'], roleField } = config
+  const { adminRoles = ['admin'], roleField, allowApiKeys } = config
 
   return ({ req }) => {
-    return hasAnyRole(req.user, adminRoles, roleFieldFor(req, roleField))
+    return hasAnyRole(req.user, adminRoles, { roleField: roleFieldFor(req, roleField), allowApiKeys })
   }
 }
 
@@ -259,28 +316,34 @@ export function isAdminField(config: RoleCheckConfig = {}): FieldAccess {
  * ```ts
  * access: {
  *   read: isAdminOrSelf({ adminRoles: ['admin'] }),
- *   update: isAdminOrSelf({ adminRoles: ['admin'] }),
  * }
  * ```
+ *
+ * On `update` of your users collection it lets people change every field of their own
+ * record, the role included, unless each field has its own rule. Use
+ * `canUpdateOwnFields` there.
  */
 export function isAdminOrSelf(config: SelfAccessConfig = {}): Access {
-  const { adminRoles = ['admin'], idField = 'id', roleField } = config
-  const checkAdmin = hasAdminRoles({ adminRoles, roleField })
+  const { idField = 'id' } = config
+  const checkAdmin = hasAdminRoles(config)
 
-  return ({ req }) => {
+  const access: Access = ({ req }) => {
     // Admins can access everything
     if (checkAdmin({ req })) return true
 
     // Non-authenticated users have no access
-    if (!req.user) return false
+    const user = sessionUser(req, config)
+    if (!user) return false
 
     // Restrict to own record
     return {
       [idField]: {
-        equals: req.user.id,
+        equals: user.id,
       },
     }
   }
+  opensToMembers.add(access)
+  return access
 }
 
 /**
@@ -308,13 +371,11 @@ export function isAdminOrSelf(config: SelfAccessConfig = {}): Access {
  */
 export function canUpdateOwnFields(config: FieldUpdateConfig = {}): Access {
   const {
-    adminRoles = ['admin'],
     allowedFields = ['name'],
     idField = 'id',
     userSlug = 'users',
-    roleField,
   } = config
-  const checkAdmin = hasAdminRoles({ adminRoles, roleField })
+  const checkAdmin = hasAdminRoles(config)
 
   void userSlug // retained for backward-compatible config shape; no longer used
 
@@ -323,12 +384,13 @@ export function canUpdateOwnFields(config: FieldUpdateConfig = {}): Access {
     if (checkAdmin({ req })) return true
 
     // Must be authenticated
-    if (!req.user) return false
+    const user = sessionUser(req, config)
+    if (!user) return false
 
     // Must be updating own record. Normalize types: ids may be numbers (SERIAL)
     // or strings (UUID/text) and can arrive as either across the two idTypes, so
     // a strict `!==` would wrongly deny (or, if coerced elsewhere, allow).
-    const userId: unknown = Reflect.get(req.user, idField)
+    const userId: unknown = Reflect.get(user, idField)
     if (userId == null || id == null || String(userId) !== String(id) || !data) {
       return false
     }
@@ -357,7 +419,8 @@ export function canUpdateOwnFields(config: FieldUpdateConfig = {}): Access {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Access control: Allow any authenticated user.
+ * Access control: Allow any signed-in user. A request made with an API key is
+ * not one, unless `allowApiKeys` is set.
  *
  * @returns Payload access function
  *
@@ -368,20 +431,23 @@ export function canUpdateOwnFields(config: FieldUpdateConfig = {}): Access {
  * }
  * ```
  */
-export function isAuthenticated(): Access {
-  return ({ req }) => {
-    return !!req.user
+export function isAuthenticated(options: ApiKeyOptIn = {}): Access {
+  const access: Access = ({ req }) => {
+    return !!sessionUser(req, options)
   }
+  opensToMembers.add(access)
+  return access
 }
 
 /**
- * Field access control: Allow any authenticated user.
+ * Field access control: Allow any signed-in user, but no API key unless
+ * `allowApiKeys` is set.
  *
  * @returns Payload field access function
  */
-export function isAuthenticatedField(): FieldAccess {
+export function isAuthenticatedField(options: ApiKeyOptIn = {}): FieldAccess {
   return ({ req }) => {
-    return !!req.user
+    return !!sessionUser(req, options)
   }
 }
 
@@ -393,8 +459,8 @@ export function isAuthenticatedField(): FieldAccess {
  * Access control: Allow users with any of the specified roles.
  *
  * @param roles - Roles that have access
- * @param roleField - User property holding the role(s). Defaults to the
- *   configured `roleField`, then `'role'`.
+ * @param options - User property holding the role(s) (defaults to the configured
+ *   `roleField`, then `'role'`), or `{ roleField, allowApiKeys }`.
  * @returns Payload access function
  *
  * @example
@@ -405,9 +471,11 @@ export function isAuthenticatedField(): FieldAccess {
  * }
  * ```
  */
-export function hasRole(roles: string[], roleField?: string): Access {
+export function hasRole(roles: string[], options?: string | RoleAccessOptions): Access {
+  const { roleField, allowApiKeys } = roleOptions(options)
+
   return ({ req }) => {
-    return hasAnyRole(req.user, roles, roleFieldFor(req, roleField))
+    return hasAnyRole(req.user, roles, { roleField: roleFieldFor(req, roleField), allowApiKeys })
   }
 }
 
@@ -415,13 +483,15 @@ export function hasRole(roles: string[], roleField?: string): Access {
  * Field access control: Allow users with any of the specified roles.
  *
  * @param roles - Roles that have access
- * @param roleField - User property holding the role(s). Defaults to the
- *   configured `roleField`, then `'role'`.
+ * @param options - User property holding the role(s) (defaults to the configured
+ *   `roleField`, then `'role'`), or `{ roleField, allowApiKeys }`.
  * @returns Payload field access function
  */
-export function hasRoleField(roles: string[], roleField?: string): FieldAccess {
+export function hasRoleField(roles: string[], options?: string | RoleAccessOptions): FieldAccess {
+  const { roleField, allowApiKeys } = roleOptions(options)
+
   return ({ req }) => {
-    return hasAnyRole(req.user, roles, roleFieldFor(req, roleField))
+    return hasAnyRole(req.user, roles, { roleField: roleFieldFor(req, roleField), allowApiKeys })
   }
 }
 
@@ -429,8 +499,8 @@ export function hasRoleField(roles: string[], roleField?: string): FieldAccess {
  * Access control: Allow users with all of the specified roles.
  *
  * @param roles - All roles required for access
- * @param roleField - User property holding the role(s). Defaults to the
- *   configured `roleField`, then `'role'`.
+ * @param options - User property holding the role(s) (defaults to the configured
+ *   `roleField`, then `'role'`), or `{ roleField, allowApiKeys }`.
  * @returns Payload access function
  *
  * @example
@@ -440,8 +510,10 @@ export function hasRoleField(roles: string[], roleField?: string): FieldAccess {
  * }
  * ```
  */
-export function requireAllRoles(roles: string[], roleField?: string): Access {
+export function requireAllRoles(roles: string[], options?: string | RoleAccessOptions): Access {
+  const { roleField, allowApiKeys } = roleOptions(options)
+
   return ({ req }) => {
-    return hasAllRoles(req.user, roles, roleFieldFor(req, roleField))
+    return hasAllRoles(req.user, roles, { roleField: roleFieldFor(req, roleField), allowApiKeys })
   }
 }

@@ -2,23 +2,11 @@
  * What a site does with this plugin, from sign-up to passkeys, on a real
  * database. The same expectations hold on Payload 3 and Payload 4.
  */
-import { createHmac } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getServerSession } from '../../src/index.js'
 import { onPayload4 } from '../setup/major.js'
 import { createPasskeyDevice } from './passkeyDevice.js'
-import { ORIGIN, PASSWORD, startSite, type Browser, type IDType } from './site.js'
-
-/** The code an authenticator app shows for a `otpauth://` address (RFC 6238). */
-function totpCode(uri: string): string {
-  const base32 = new URL(uri).searchParams.get('secret')!.replace(/=+$/, '')
-  const bits = [...base32].map((char) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char).toString(2).padStart(5, '0')).join('')
-  const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => parseInt(byte, 2)))
-  const step = Buffer.alloc(8)
-  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)))
-  const hash = createHmac('sha1', key).update(step).digest()
-  return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0')
-}
+import { ORIGIN, PASSWORD, startSite, totpCode, type Browser, type IDType } from './site.js'
 
 describe.each(['serial', 'uuid'] as IDType[])('a site with %s ids', (idType) => {
   let site: Awaited<ReturnType<typeof startSite>>

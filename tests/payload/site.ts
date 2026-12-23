@@ -3,18 +3,20 @@
  * every request through Payload's own REST handler. SQLite in memory, or Postgres
  * when `POSTGRES_URL` is set (`pnpm test:postgres`, which starts its own server).
  */
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { apiKey } from '@better-auth/api-key'
 import { passkey } from '@better-auth/passkey'
 import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { betterAuth, type BetterAuthOptions } from 'better-auth'
 import { organization, twoFactor } from 'better-auth/plugins'
-import { buildConfig, getPayload, handleEndpoints, type Config } from 'payload'
+import { buildConfig, getPayload, handleEndpoints, type CollectionConfig, type Config } from 'payload'
 import {
   allowSessionOrPermission,
   betterAuthCollections,
   betterAuthStrategy,
+  canUpdateOwnFields,
   createBetterAuthPlugin,
+  hasAdminRoles,
   isAdmin,
   isAdminOrSelf,
   payloadAdapter,
@@ -81,16 +83,47 @@ export class Browser {
 
 export const PASSWORD = 'correct horse battery staple'
 
-export async function startSite(idType: IDType) {
+/** The code an authenticator app shows for a `otpauth://` address (RFC 6238). */
+export function totpCode(uri: string): string {
+  const base32 = new URL(uri).searchParams.get('secret')!.replace(/=+$/, '')
+  const bits = [...base32].map((char) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char).toString(2).padStart(5, '0')).join('')
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => parseInt(byte, 2)))
+  const step = Buffer.alloc(8)
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)))
+  const hash = createHmac('sha1', key).update(step).digest()
+  return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0')
+}
+
+/** The users collection of the quick start. */
+export const quickStartAccess: CollectionConfig['access'] = {
+  read: isAdminOrSelf(),
+  create: isAdmin(),
+  update: canUpdateOwnFields({ allowedFields: ['name'] }),
+  delete: isAdmin(),
+  admin: hasAdminRoles(),
+}
+
+type SiteOptions = {
+  usersAccess?: CollectionConfig['access']
+  usersHooks?: CollectionConfig['hooks']
+  collections?: Parameters<typeof betterAuthCollections>[0]
+  plugins?: NonNullable<BetterAuthOptions['plugins']>
+}
+
+export async function startSite(idType: IDType, { usersAccess = quickStartAccess, usersHooks, collections, plugins = [] }: SiteOptions = {}) {
   const betterAuthOptions = {
-    user: { additionalFields: { role: { type: 'string', defaultValue: 'user', input: false } } },
+    user: {
+      additionalFields: { role: { type: 'string', defaultValue: 'user', input: false } },
+      deleteUser: { enabled: true },
+    },
     emailAndPassword: { enabled: true },
     rateLimit: { enabled: false },
     plugins: [
       organization(),
       twoFactor(),
-      apiKey({ enableSessionForAPIKeys: true, rateLimit: { enabled: false } }),
+      apiKey({ apiKeyHeaders: ['x-api-key', 'x-partner-key'], enableSessionForAPIKeys: true, rateLimit: { enabled: false } }),
       passkey({ rpID: 'localhost', rpName: 'Test', origin: ORIGIN }),
+      ...plugins,
     ],
   } satisfies BetterAuthOptions
 
@@ -106,7 +139,8 @@ export async function startSite(idType: IDType) {
       {
         slug: 'users',
         auth: { disableLocalStrategy: true, strategies: [betterAuthStrategy({ idType: idType === 'uuid' ? 'text' : 'number' })] },
-        access: { read: isAdminOrSelf(), update: isAdminOrSelf(), create: isAdmin(), delete: isAdmin() },
+        access: usersAccess,
+        hooks: usersHooks,
         fields: [
           { name: 'email', type: 'email', required: true, unique: true },
           { name: 'emailVerified', type: 'checkbox', defaultValue: false },
@@ -125,9 +159,13 @@ export async function startSite(idType: IDType) {
         },
         fields: [{ name: 'title', type: 'text' }],
       },
+      {
+        slug: 'articles',
+        fields: [{ name: 'author', type: 'relationship', relationTo: 'users', required: true }],
+      },
     ],
     plugins: [
-      betterAuthCollections({ betterAuthOptions, skipCollections: ['user'] }),
+      betterAuthCollections({ betterAuthOptions, skipCollections: ['user'], ...collections }),
       createBetterAuthPlugin({
         admin: { betterAuthOptions },
         createAuth: (payload) => betterAuth({

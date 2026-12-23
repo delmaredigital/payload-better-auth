@@ -85,6 +85,7 @@ export {
   getRoleField,
   normalizeRoles,
   hasAnyRole,
+  isApiKeyUser,
   hasAllRoles,
   hasAdminRoles,
   isAdmin,
@@ -98,6 +99,8 @@ export {
   requireAllRoles,
 } from './utils/access.js'
 export type {
+  ApiKeyOptIn,
+  RoleAccessOptions,
   RoleCheckConfig,
   SelfAccessConfig,
   FieldUpdateConfig,
