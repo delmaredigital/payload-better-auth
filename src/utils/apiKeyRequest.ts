@@ -9,6 +9,20 @@
 type ApiKeyPlugin = {
   id?: string
   hooks?: { before?: Array<{ matcher?: (context: unknown) => unknown }> }
+  endpoints?: Record<string, (options: { body: object; context: object }) => Promise<unknown>>
+}
+type Context = {
+  options?: { plugins?: ApiKeyPlugin[] }
+  adapter?: { findOne: <T>(query: { model: string; where: { field: string; value: unknown }[] }) => Promise<T | null> }
+}
+
+/** Better Auth's api-key plugin, if the site has it, and the context its endpoints need. */
+export async function findApiKeyPlugin(auth: unknown): Promise<{ plugin?: ApiKeyPlugin; context?: Context }> {
+  const { $context, options } = auth as { $context?: Promise<Context>; options?: Context['options'] }
+  // Better Auth's plugins can add others, which only the context lists.
+  const context = await $context
+  const plugins = context?.options?.plugins ?? options?.plugins ?? []
+  return { plugin: plugins.find(({ id }) => id === 'api-key'), context }
 }
 
 export type RequestLike = {
@@ -29,14 +43,8 @@ export type RequestLike = {
  * @returns `undefined` when the auth instance has no api-key plugin to ask
  */
 export async function isApiKeyRequest(auth: unknown, request: RequestLike): Promise<boolean | undefined> {
-  const { $context, options } = auth as {
-    $context?: Promise<{ options?: { plugins?: ApiKeyPlugin[] } }>
-    options?: { plugins?: ApiKeyPlugin[] }
-  }
-  // Better Auth's plugins can add others, which only the context lists.
-  const context = await $context
-  const plugins = context?.options?.plugins ?? options?.plugins ?? []
-  const hooks = plugins.filter(({ id }) => id === 'api-key').flatMap(({ hooks }) => hooks?.before ?? [])
+  const { plugin, context } = await findApiKeyPlugin(auth)
+  const hooks = plugin?.hooks?.before ?? []
   if (hooks.length === 0) return undefined
 
   const hookContext = { method: request.request?.method ?? 'GET', query: {}, params: {}, ...request, context }

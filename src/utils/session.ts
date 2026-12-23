@@ -7,6 +7,7 @@
 import type { BasePayload } from 'payload'
 import type { PayloadWithAuth } from '../plugin/index.js'
 import { isAnyBanned, peopleBehind } from './ban.js'
+import { isPersonsKey } from './keyOwner.js'
 import { isApiKeyRequest } from './apiKeyRequest.js'
 
 type KeyOptIn = {
@@ -77,9 +78,8 @@ export async function getServerSession<TUser = DefaultUser>(
       return null
     }
 
-    if (!allowTokens && (await isApiKeyRequest(payloadWithAuth.betterAuth, { headers, path: '/get-session' }))) {
-      return null
-    }
+    const viaApiKey = await isApiKeyRequest(payloadWithAuth.betterAuth, { headers, path: '/get-session' })
+    if (viaApiKey && !allowTokens) return null
 
     // Server components (and anything else calling this) have no response to set
     // cookies on. Better Auth's getSession() would otherwise extend the session row
@@ -91,6 +91,7 @@ export async function getServerSession<TUser = DefaultUser>(
       query: { disableRefresh: true },
     })
     if (await isAnyBanned(payload, payloadWithAuth.betterAuth, peopleBehind(session))) return null
+    if (viaApiKey && !(await isPersonsKey(payloadWithAuth.betterAuth, session))) return null
     return session as Session<TUser> | null
   } catch (error) {
     console.error('[session] Error getting session:', error)

@@ -89,6 +89,7 @@ export function extractApiKeyFromRequest(req: PayloadRequest): string | null {
 
 /** Minimal typed view of the api-key plugin endpoint we call. */
 type VerifiedKey = {
+  id?: unknown
   configId?: string | null
   permissions?: Record<string, string[]> | null
   referenceId?: unknown

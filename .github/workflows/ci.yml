@@ -102,10 +102,10 @@ jobs:
           import { readFileSync } from 'node:fs'
           const report = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/atomic-postgres-results.json`, 'utf8'))
           const tests = report.testResults.flatMap(suite => suite.assertionResults)
-          if (report.success !== true || report.numPassedTests < 293 || report.numFailedTests !== 0 ||
-              report.numPendingTests !== 0 || report.numTodoTests !== 0 || tests.length < 293 ||
+          if (report.success !== true || report.numPassedTests < 303 || report.numFailedTests !== 0 ||
+              report.numPendingTests !== 0 || report.numTodoTests !== 0 || tests.length < 303 ||
               tests.some(test => test.status !== 'passed')) {
-            throw new Error('Postgres integration suite must pass at least 293 tests with zero skipped, todo, pending or failed tests')
+            throw new Error('Postgres integration suite must pass at least 303 tests with zero skipped, todo, pending or failed tests')
           }
           console.log(`Verified ${report.numPassedTests} passing Postgres integration tests with zero skipped tests.`)
           NODE

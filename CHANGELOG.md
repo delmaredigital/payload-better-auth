@@ -34,10 +34,11 @@ Security fixes. The database schema and the versions you need of Payload, Better
 **For API keys and OAuth access tokens:**
 
 - `isAdmin`, `isAdminField`, `isAdminOrSelf`, `canUpdateOwnFields`, `hasAdminRoles`, `isAuthenticated`, `isAuthenticatedField`, `hasRole`, `hasRoleField`, `requireAllRoles`, `hasAnyRole` and `hasAllRoles` refuse them. To let them in, give the collection a rule that names the permission, such as `requirePermission('posts', 'write')` or `allowSessionOrPermission('posts', 'read')`. Or pass `allowTokens` to the helper: `hasRole(['editor'], { allowTokens: 'posts:write' })`, or `true` for any key or token.
-- `requirePermission()` and the other permission helpers also accept OAuth tokens with a scope of the same name: with `requirePermission()` from people who may manage API keys, with `allowSessionOrPermission()` from everyone. Before, they refused every token. For keys nothing changes, except that `requireAllPermissions([])` now lets nobody in.
+- `requirePermission()` and the other permission helpers also accept OAuth tokens with a scope of the same name: with `requirePermission()` from people who may manage API keys, with `allowSessionOrPermission()` from everyone. Before, they refused every token. For keys two things change: `requireAllPermissions([])` lets nobody in, and a key whose configuration you removed from the `apiKey()` plugin stops.
 - `getServerSession()` and `getServerUser()` return `null` for an API key. `{ allowTokens: true }` returns the owner as before.
 - Every Better Auth endpoint except `GET /get-session` answers 403 to an API key.
 - The generated auth collections and the security pages refuse both. So does `GET /api/users/me` when your users collection uses `isAdminOrSelf()`.
+- A key whose `configId` no longer has a configuration in the `apiKey()` plugin gives no access and signs nobody in. Better Auth takes such a key for one of the default configuration. If it was an organization's, it then counted as the user with the same ID. Put the configuration back, or make new keys.
 - A token that an app got for itself, without a person, signs nobody in.
 
 **For banned people**, with the `admin()` plugin or a `banned` field of your own in Better Auth's `user.additionalFields`:
@@ -50,7 +51,7 @@ Security fixes. The database schema and the versions you need of Payload, Better
 - Their sessions, accounts, two-factor secrets, passkeys, memberships, the invitations they sent, OAuth tokens and API keys go with them in one step, or nothing does. Remove your own cleanup of these collections from `deleteUser.beforeDelete`. Invitations that nobody accepted yet must be sent again by someone else.
 - API keys left behind by users you deleted earlier stop working.
 - If something else still needs the user, such as an article with a required author, the plugin refuses with a 409 that names the table.
-- If your IDs are numbers, a user and an organization can have the same ID. When that organization has API keys of its own, deleting the user stops with a 409 until you name the key configurations of organizations in the new option `organizationApiKeyConfigs` of `betterAuthCollections()`. The error says which to name.
+- If your IDs are numbers, a user and an organization can have the same ID. When that organization has API keys of its own, or keys whose configuration you removed, deleting the user stops with a 409 until you name the key configurations of organizations in the new option `organizationApiKeyConfigs` of `betterAuthCollections()`. The error says which to name.
 
 **For everyone:**
 
