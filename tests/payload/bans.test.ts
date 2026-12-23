@@ -2,7 +2,7 @@
  * Someone is banned while they are signed in, by whichever way. Better Auth ends their
  * sessions only when it does the banning.
  */
-import { admin as adminPlugin } from 'better-auth/plugins'
+import { admin as adminPlugin, bearer } from 'better-auth/plugins'
 import type { CollectionBeforeChangeHook } from 'payload'
 import { afterAll, describe, expect, it } from 'vitest'
 import { getServerSession, getServerUser, isAdmin, isAdminOrSelf } from '../../src/index.js'
@@ -29,7 +29,7 @@ const start = async (...args: Parameters<typeof startSite>) => {
 afterAll(() => Promise.all(sites.map((site) => site.payload.destroy())))
 
 /** Everything that would show this browser as signed in to the site, and to Better Auth. */
-async function signedIn(site: Site, browser: Browser) {
+async function signedIn(site: Site, browser: Pick<Browser, 'cookie' | 'fetch'>) {
   const headers = new Headers({ cookie: browser.cookie })
   return {
     payload: (await browser.fetch('/users/me')).json.user !== null && (await browser.fetch('/notes')).status === 200,
@@ -70,11 +70,41 @@ describe.each(['serial', 'uuid'] as IDType[])('a ban with %s ids', (idType) => {
 
 describe('a ban', () => {
   it('counts at once, though the cookie holds an older copy of the user', async () => {
-    const { site, admin, person } = await start('serial', { plugins: [adminPlugin()], session: { cookieCache: { enabled: true, maxAge: 300 } } })
+    const { site, admin, person } = await start('serial', {
+      plugins: [adminPlugin(), bearer()], session: { cookieCache: { enabled: true, maxAge: 300 } },
+    })
     const { browser, user } = await person()
+    const other = await person()
+    await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { role: 'admin' } })
+    expect((await browser.fetch('/auth/get-session?disableCookieCache=true')).json.user.role).toBe('admin')
     expect(await signedIn(site, browser)).toEqual(everywhere)
+    expect(browser.cookie).toContain('session_data')
+    const cookie = browser.cookie
+
+    const requests: Array<[string, object?]> = [
+      ['/auth/update-user', { name: 'Still here' }],
+      ['/auth/api-key/create', { name: 'key' }],
+      ['/auth/api-key/list'],
+      ['/auth/list-accounts'],
+      ['/auth/admin/list-users?limit=5'],
+      ['/auth/admin/set-role', { userId: String(other.user.id), role: 'admin' }],
+    ]
+    // The cache itself keeps working for someone who isn't banned.
+    expect((await browser.fetch('/auth/update-user', { body: { name: 'Before' } })).status).toBe(200)
+    expect((await browser.fetch('/auth/get-session')).json.user.name).toBe('Before')
+
     await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { banned: true } })
-    expect(await signedIn(site, browser)).toEqual(nowhere)
+    const token = decodeURIComponent(/session_token=([^;]+)/.exec(cookie)![1])
+    for (const [path, body] of requests) {
+      for (const extra of [{}, { authorization: `Bearer ${token}` }]) {
+        const { status } = await site.browser().fetch(path, { ...(body && { body }), headers: { cookie, ...extra } })
+        expect(status, path).toBe(401)
+      }
+    }
+    // The site's own server code, with the headers of the request.
+    await expect(site.payload.betterAuth.api.updateUser({ headers: new Headers({ cookie }), body: { name: 'Still here' } })).rejects.toThrow()
+    const old = { cookie, fetch: (path: string) => site.browser().fetch(path, { headers: { cookie } }) }
+    expect(await signedIn(site, old)).toEqual(nowhere)
     expect(await signedIn(site, admin)).toEqual(everywhere)
   }, 60_000)
 
@@ -100,8 +130,8 @@ describe('a ban', () => {
     expect(await signedIn(site, browser)).toEqual(everywhere)
   }, 60_000)
 
-  it('leaves an administrator who signs in as someone alone, unless one of the two is banned', async () => {
-    const { site, admin, adminUser, person } = await start('serial', { plugins: [adminPlugin()] })
+  it.each(['serial', 'uuid'] as IDType[])('leaves an administrator who signs in as someone alone, unless one of the two is banned (%s ids)', async (idType) => {
+    const { site, admin, adminUser, person, sessions } = await start(idType, { plugins: [adminPlugin()] })
     const second = await person()
     const { user } = await person()
     await admin.fetch(`/users/${second.user.id}`, { method: 'PATCH', body: { role: 'admin' } })
@@ -119,6 +149,10 @@ describe('a ban', () => {
     expect(await impersonate(second.browser)).toBe(200)
     await admin.fetch(`/users/${second.user.id}`, { method: 'PATCH', body: { banned: true } })
     expect(await signedIn(site, second.browser)).toEqual(nowhere)
+    expect((await second.browser.fetch('/auth/update-user', { body: { name: 'Still here' } })).status).toBe(401)
+    expect(await sessions(second.user)).toBe(0)
+    // The one that the user opened themselves goes on.
+    expect(await sessions(user)).toBe(1)
 
     expect(await impersonate(admin)).toBe(200)
     await site.payload.update({ collection: 'users', id: user.id, data: { banned: true }, overrideAccess: true })

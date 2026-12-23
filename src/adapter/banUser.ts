@@ -14,7 +14,8 @@ type Update = { collection: string; data?: object; id?: ID; req?: Partial<Payloa
 export type BanOptions = {
   usersSlug: string
   fields: Parameters<typeof hasBan>[1]
-  sessions: { collection: string; user: string }
+  /** Where sessions are, and the fields that name whose they are and which administrator took them over. */
+  sessions: { collection: string; user: string; impersonatedBy?: string }
 }
 
 export function endSessionsWithBan(db: NonNullable<Config['db']>, { usersSlug, fields, sessions }: BanOptions): NonNullable<Config['db']> {
@@ -26,16 +27,18 @@ export function endSessionsWithBan(db: NonNullable<Config['db']>, { usersSlug, f
       const { payload } = args
 
       const endingSessions = <A extends Update, R>(update: (args: A) => Promise<R>) => async (args: A): Promise<R> => {
-        const { collection, data, id, req, where } = args
+        const { collection, data, id, req, where: which } = args
         if (collection !== usersSlug || !data || !hasBan(data, fields)) return update.call(adapter, args)
 
         const users = id !== undefined
           ? [id]
-          : (await adapter.find<{ id: ID }>({ collection: usersSlug as CollectionSlug, where, req, limit: 0, pagination: false })).docs.map((user) => user.id)
+          : (await adapter.find<{ id: ID }>({ collection: usersSlug as CollectionSlug, where: which, req, limit: 0, pagination: false })).docs.map((user) => user.id)
         const result = await update.call(adapter, args)
         if (users.length === 0 || !payload.collections[sessions.collection as CollectionSlug]) return result
+        const banned: Where = { [sessions.user]: { in: users } }
+        const where: Where = sessions.impersonatedBy ? { or: [banned, { [sessions.impersonatedBy]: { in: users.map(String) } }] } : banned
         const { errors } = await payload.delete({
-          collection: sessions.collection as CollectionSlug, where: { [sessions.user]: { in: users } }, overrideAccess: true, depth: 0, req,
+          collection: sessions.collection as CollectionSlug, where, overrideAccess: true, depth: 0, req,
         })
         if (errors.length > 0) {
           console.error(

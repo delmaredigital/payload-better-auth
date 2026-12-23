@@ -1215,6 +1215,7 @@ export function betterAuthCollections(
           sessions: {
             collection: slugOf(tables.session.modelName ?? 'session'),
             user: (tables.session.fields.userId.fieldName ?? 'userId').replace(/(_id|Id)$/, ''),
+            impersonatedBy: tables.session.fields.impersonatedBy && (tables.session.fields.impersonatedBy.fieldName ?? 'impersonatedBy'),
           },
         })
       : incomingConfig.db

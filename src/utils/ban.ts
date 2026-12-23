@@ -7,6 +7,7 @@
  * user as the database has them now: a session cookie can hold an older copy.
  */
 import type { BasePayload, CollectionSlug } from 'payload'
+import { createAuthMiddleware } from 'better-auth/api'
 import { getAuthTables } from 'better-auth/db'
 
 type Options = Parameters<typeof getAuthTables>[0]
@@ -58,4 +59,34 @@ export function usersSlug(payload: BasePayload): CollectionSlug {
   const { collections = [], admin } = payload.config ?? {}
   const users = collections.find(({ auth }) => auth?.strategies?.some(({ name }) => name === 'better-auth'))
   return (users?.slug ?? admin?.user ?? 'users') as CollectionSlug
+}
+
+type AuthContext = {
+  authCookies: { sessionData: { name: string } }
+  options: Options & { plugins?: unknown[] }
+}
+
+/**
+ * With Better Auth's `cookieCache`, its endpoints believe the copy of the session in the
+ * browser's cookie, though a ban has deleted the session. Turn that off for each request
+ * to Better Auth that brings such a copy: it reads the session once from the database
+ * instead. Only asking for the session still uses the copy, as the cache is there for that.
+ *
+ * It is a hook, as every request to Better Auth passes those, on whichever route the site
+ * serves it, and calls to `auth.api` too.
+ */
+export function readSessionsOfBannable(auth: unknown): void {
+  const { $context } = (auth ?? {}) as { $context?: Promise<AuthContext> }
+  // A context that can't be made fails the first request that needs it, with its own message.
+  void $context?.then(({ authCookies, options }) => {
+    if (!options.session?.cookieCache?.enabled || !banFields({ options })) return
+    const hook = {
+      matcher: ({ headers, path }: { headers?: Headers; path?: string }) =>
+        path !== '/get-session' && Boolean(headers?.get('cookie')?.includes(authCookies.sessionData.name)),
+      handler: createAuthMiddleware(async () => ({
+        context: { context: { options: { session: { cookieCache: { enabled: false } } } } },
+      })),
+    }
+    options.plugins = [...(options.plugins ?? []), { id: 'payload-better-auth', hooks: { before: [hook] } }]
+  }, () => {})
 }

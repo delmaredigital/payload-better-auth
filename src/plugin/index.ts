@@ -25,7 +25,7 @@ import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
-import { isAnyBanned, isBanned, peopleBehind } from '../utils/ban.js'
+import { isAnyBanned, isBanned, peopleBehind, readSessionsOfBannable } from '../utils/ban.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -319,7 +319,8 @@ async function handleApiKeyCreate(
   try {
     // Get the current session to find the user. Read-only: this handler answers
     // with its own JSON Response, so a refreshed cookie would never reach the client.
-    const session = await authApi.getSession({ headers, query: { disableRefresh: true } })
+    // A cached session may have ended already, which is no basis for a new key.
+    const session = await authApi.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user?.id) {
       return new Response(
         JSON.stringify({ error: 'Unauthorized' }),
@@ -551,7 +552,7 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         // don't let this read extend the session row.
         const session = await (auth.api as unknown as AuthApi).getSession({
           headers: req.headers,
-          query: { disableRefresh: true },
+          query: { disableCookieCache: true, disableRefresh: true },
         })
         if (!session?.user?.id) {
           return new Response(
@@ -996,6 +997,7 @@ export function createBetterAuthPlugin(
         // Not awaited: a rule that hangs must not keep the site from starting.
         void warnAboutOpenRules(payload, auth).catch(() => {})
         leaveRecordsToUser(payload, auth)
+        readSessionsOfBannable(auth)
         authInstance = auth // retained only as an HMR/back-compat reference
 
         // Warn if nextCookies() plugin is detected — it's incompatible with Payload CMS.
