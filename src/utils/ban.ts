@@ -71,8 +71,10 @@ export async function withoutCachedSession(auth: unknown, headers: Headers): Pro
   if (!cookies || !$context || !options?.session?.cookieCache?.enabled || !banFields(auth)) return headers
 
   const { name } = (await $context).authCookies.sessionData
+  // Not parsed and written again: Better Auth has two parsers, which don't agree on which of
+  // two cookies with one name counts. Both take names this way, and the rest stays as it was.
   const kept = cookies.split(';').filter((cookie) => {
-    const [cookieName] = cookie.trim().split('=')
+    const cookieName = cookie.split('=')[0].trim()
     // A long one comes in parts: `name.0`, `name.1`.
     return cookieName !== name && !cookieName.startsWith(`${name}.`)
   })

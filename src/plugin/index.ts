@@ -315,9 +315,9 @@ async function handleApiKeyCreate(
   membersCollection = 'members'
 ): Promise<Response> {
   try {
-    // Get the current session to find the user. Read-only: this handler answers
+    // Get the current session to find the user, never from the cookie cache. Read-only: this handler answers
     // with its own JSON Response, so a refreshed cookie would never reach the client.
-    const session = await authApi.getSession({ headers, query: { disableRefresh: true } })
+    const session = await authApi.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user?.id) {
       return new Response(
         JSON.stringify({ error: 'Unauthorized' }),
@@ -545,7 +545,7 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         // don't let this read extend the session row.
         const session = await (auth.api as unknown as AuthApi).getSession({
           headers,
-          query: { disableRefresh: true },
+          query: { disableCookieCache: true, disableRefresh: true },
         })
         if (!session?.user?.id) {
           return new Response(
@@ -605,8 +605,8 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
 
       const response = await auth.handler(request)
 
-      // A ban ends sessions, but a key goes on until the ban does.
-      if (viaApiKey && response.ok) {
+      // A ban ends sessions, but not keys, nor always a copy of a session kept elsewhere.
+      if (readsSession && response.ok) {
         const session = (await response.clone().json().catch(() => null)) as Parameters<typeof peopleBehind>[0]
         if (await isAnyBanned(req.payload, auth, peopleBehind(session))) return Response.json(null)
       }

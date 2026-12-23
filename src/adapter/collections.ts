@@ -1160,12 +1160,13 @@ export function betterAuthCollections(
     })
 
     const banFields = banFieldsIn(tables)
-    const db = incomingConfig.db && banFields && tables.session
+    const db = incomingConfig.db && banFields
       ? endSessionsWithBan(incomingConfig.db, {
           usersSlug,
           fields: banFields,
-          sessions: {
+          sessions: tables.session && {
             collection: slugOf(tables.session.modelName ?? 'session'),
+            token: tables.session.fields.token.fieldName ?? 'token',
             user: (tables.session.fields.userId.fieldName ?? 'userId').replace(/(_id|Id)$/, ''),
             impersonatedBy: tables.session.fields.impersonatedBy && (tables.session.fields.impersonatedBy.fieldName ?? 'impersonatedBy'),
           },
