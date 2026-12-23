@@ -2,7 +2,9 @@
  * Someone is banned while they are signed in, by whichever way. Better Auth ends their
  * sessions only when it does the banning.
  */
+import { betterAuth, type BetterAuthOptions } from 'better-auth'
 import { admin as adminPlugin, bearer } from 'better-auth/plugins'
+import { withoutCachedSession } from '../../src/utils/ban.js'
 import { oauthPlugins } from './oauthApp.js'
 import type { CollectionBeforeChangeHook } from 'payload'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -83,13 +85,18 @@ describe('a ban', () => {
     const cookie = browser.cookie
 
     const requests: Array<[string, object?]> = [
+      ['/auth/update-user', { name: 'Still here' }],
+      ['/auth/update-session', {}],
+      ['/auth/organization/create', { name: 'Org', slug: 'org' }],
+      ['/auth/organization/list'],
+      ['/auth/list-accounts'],
       ['/auth/api-key/create', { name: 'key' }],
       ['/auth/api-key/list'],
       ['/auth/api-key/delete', { keyId: '1' }],
       ['/auth/change-password', { currentPassword: PASSWORD, newPassword: 'another long password' }],
       ['/auth/passkey/delete-passkey', { id: '1' }],
       ['/auth/oauth2/create-client', { redirect_uris: ['https://app.example/callback'] }],
-      ['/auth/admin/oauth2/resources'],
+      ['/auth/oauth2/get-clients'],
       ['/auth/token'],
       ['/auth/admin/list-users?limit=5'],
       ['/auth/admin/set-role', { userId: String(other.user.id), role: 'admin' }],
@@ -100,14 +107,29 @@ describe('a ban', () => {
     const token = decodeURIComponent(/session_token=([^;]+)/.exec(cookie)![1])
     for (const [path, body] of requests) {
       for (const extra of [{}, { authorization: `Bearer ${token}` }]) {
-        const { status } = await site.browser().fetch(path, { ...(body && { body }), headers: { cookie, ...extra } })
+        const { status, headers } = await site.browser().fetch(path, { ...(body && { body }), headers: { cookie, ...extra } })
         expect(status, path).toBe(401)
+        expect(headers.getSetCookie().filter((set) => !/max-age=0/i.test(set)), path).toEqual([])
       }
     }
     const old = { cookie, fetch: (path: string) => site.browser().fetch(path, { headers: { cookie } }) }
     expect(await signedIn(site, old)).toEqual(nowhere)
     expect(await signedIn(site, admin)).toEqual(everywhere)
   }, 60_000)
+
+  it('takes only the cached session out of the cookies, whatever that is called', async () => {
+    const make = (options: BetterAuthOptions) => betterAuth({ baseURL: 'https://site.example', secret: 'x'.repeat(40), ...options })
+    const cookieCache = { session: { cookieCache: { enabled: true } } }
+    const bans = { plugins: [adminPlugin()] }
+    const sent = async (options: BetterAuthOptions, cookie: string) => (await withoutCachedSession(make(options), new Headers({ cookie, accept: 'x' }))).get('cookie')
+
+    const usual = 'a=b=c; __Secure-better-auth.session_token=t.s; __Secure-better-auth.session_data=x; __Secure-better-auth.session_data.0=y; __Secure-better-auth.session_data.1=z; session_data_of_mine=1'
+    expect(await sent({ ...bans, ...cookieCache }, usual)).toBe('a=b=c; __Secure-better-auth.session_token=t.s; session_data_of_mine=1')
+    const named = { ...bans, ...cookieCache, advanced: { cookies: { session_data: { name: 'cache' } }, useSecureCookies: false } }
+    expect(await sent(named, 'cache.0=x;cache=y; cached=1')).toBe('cached=1')
+    expect(await sent(bans, usual)).toBe(usual)
+    expect(await sent(cookieCache, usual)).toBe(usual)
+  })
 
   it('that has ended, or is lifted, is none', async () => {
     const { site, admin, person, sessions } = await start('serial', { plugins: [adminPlugin()] })

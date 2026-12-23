@@ -25,7 +25,7 @@ import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
-import { isAnyBanned, isBanned, needsCurrentSession, peopleBehind } from '../utils/ban.js'
+import { isAnyBanned, isBanned, peopleBehind, withoutCachedSession } from '../utils/ban.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -317,8 +317,7 @@ async function handleApiKeyCreate(
   try {
     // Get the current session to find the user. Read-only: this handler answers
     // with its own JSON Response, so a refreshed cookie would never reach the client.
-    // A cached session may have ended already, which is no basis for a new key.
-    const session = await authApi.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } })
+    const session = await authApi.getSession({ headers, query: { disableRefresh: true } })
     if (!session?.user?.id) {
       return new Response(
         JSON.stringify({ error: 'Unauthorized' }),
@@ -498,9 +497,10 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
       }
 
       // The request Better Auth gets
+      const headers = await withoutCachedSession(auth, req.headers)
       const request = new Request(url.toString(), {
         method: req.method || 'GET',
-        headers: req.headers,
+        headers,
         body,
       })
 
@@ -514,32 +514,17 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
       const basePath = ((auth.options as { basePath?: string } | undefined)?.basePath ?? '/api/auth').replace(/\/+$/, '')
       const authPath = route.startsWith(`${basePath}/`) ? route.slice(basePath.length) : route
       const readsSession = req.method === 'GET' && authPath === '/get-session'
-      if (
-        !readsSession &&
-        (await isApiKeyRequest(auth, {
-          headers: request.headers,
-          path: authPath,
-          request,
-          body: parsedBody,
-          query: Object.fromEntries(url.searchParams),
-        }))
-      ) {
+      const viaApiKey = await isApiKeyRequest(auth, {
+        headers: request.headers,
+        path: authPath,
+        request,
+        body: parsedBody,
+        query: Object.fromEntries(url.searchParams),
+      })
+      if (viaApiKey && !readsSession) {
         return new Response(
           JSON.stringify({ error: 'Forbidden: API keys cannot be used here. Sign in instead.' }),
           { status: 403, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
-
-      if (
-        needsCurrentSession(auth, authPath) &&
-        !(await (auth.api as unknown as AuthApi).getSession({
-          headers: req.headers,
-          query: { disableCookieCache: true, disableRefresh: true },
-        }))
-      ) {
-        return new Response(
-          JSON.stringify({ error: 'Unauthorized' }),
-          { status: 401, headers: { 'Content-Type': 'application/json' } }
         )
       }
 
@@ -559,8 +544,8 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         // that reach the client) — a Set-Cookie attached here would be dropped, so
         // don't let this read extend the session row.
         const session = await (auth.api as unknown as AuthApi).getSession({
-          headers: req.headers,
-          query: { disableCookieCache: true, disableRefresh: true },
+          headers,
+          query: { disableRefresh: true },
         })
         if (!session?.user?.id) {
           return new Response(
@@ -612,7 +597,7 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
       if (isApiKeyCreate && parsedBody) {
         return handleApiKeyCreate(
           auth.api as unknown as AuthApi,
-          req.headers,
+          headers,
           parsedBody,
           req.payload
         )
@@ -620,7 +605,8 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
 
       const response = await auth.handler(request)
 
-      if (readsSession && response.ok) {
+      // A ban ends sessions, but a key goes on until the ban does.
+      if (viaApiKey && response.ok) {
         const session = (await response.clone().json().catch(() => null)) as Parameters<typeof peopleBehind>[0]
         if (await isAnyBanned(req.payload, auth, peopleBehind(session))) return Response.json(null)
       }
