@@ -127,12 +127,13 @@ type SiteOptions = {
   additionalFields?: NonNullable<NonNullable<BetterAuthOptions['user']>['additionalFields']>
   apiKeyConfigs?: Parameters<typeof apiKey>[0]
   session?: BetterAuthOptions['session']
+  secondaryStorage?: BetterAuthOptions['secondaryStorage']
   usersFields?: CollectionConfig['fields']
 }
 
 export async function startSite(idType: IDType, {
   usersAccess = quickStartAccess, usersHooks, collections, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
-  transactions, session, usersFields = [],
+  transactions, session, secondaryStorage, usersFields = [],
 }: SiteOptions = {}) {
   const betterAuthOptions = {
     user: {
@@ -141,6 +142,7 @@ export async function startSite(idType: IDType, {
     },
     emailAndPassword: { enabled: true },
     session,
+    secondaryStorage,
     rateLimit: { enabled: false },
     plugins: [
       organization(),

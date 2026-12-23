@@ -3,6 +3,8 @@
  * sessions only when it does the banning.
  */
 import { betterAuth, type BetterAuthOptions } from 'better-auth'
+import { createRequire } from 'node:module'
+import { parseCookies } from 'better-auth/cookies'
 import { admin as adminPlugin, bearer } from 'better-auth/plugins'
 import { withoutCachedSession } from '../../src/utils/ban.js'
 import { oauthPlugins } from './oauthApp.js'
@@ -127,9 +129,55 @@ describe('a ban', () => {
     expect(await sent({ ...bans, ...cookieCache }, usual)).toBe('a=b=c; __Secure-better-auth.session_token=t.s; session_data_of_mine=1')
     const named = { ...bans, ...cookieCache, advanced: { cookies: { session_data: { name: 'cache' } }, useSecureCookies: false } }
     expect(await sent(named, 'cache.0=x;cache=y; cached=1')).toBe('cached=1')
+    const router = createRequire(createRequire(import.meta.url).resolve('better-auth')).resolve('better-call')
+    const { parseCookies: parseCookiesOfRouter } = await import(router) as { parseCookies: typeof parseCookies }
+    // Better Auth's own readers, on what is left of cookies that are written in unusual ways.
+    const auth = make({ ...bans, ...cookieCache, advanced: { useSecureCookies: false } })
+    const name = (await auth.$context).authCookies.sessionData.name
+    for (const [before, after] of [[' ', ' '], ['\t', '\t'], ['\u00a0', '\u00a0'], ['', ' \t'], ['bare; ', '']]) {
+      for (const value of ['x', '"x"', '" x ; y"', '%22x']) {
+        for (const suffix of ['', '.0', '.12']) {
+          const cookie = `kept="1";${before}${name}${suffix}${after}=${value};${name}${suffix}=again; last=2`
+          const left = (await withoutCachedSession(auth, new Headers({ cookie }))).get('cookie')!
+          for (const parse of [parseCookies, parseCookiesOfRouter]) {
+            const has = (header: string) => [...parse(header).keys()].some((key) => key.startsWith(name))
+            expect([has(cookie), has(left)], cookie).toEqual([true, false])
+            expect([parse(left).get('kept'), parse(left).get('last')]).toEqual(['1', '2'])
+          }
+        }
+      }
+    }
     expect(await sent(bans, usual)).toBe(usual)
     expect(await sent(cookieCache, usual)).toBe(usual)
   })
+
+  it.each([true, false])('ends sessions in a secondary storage (and in the database: %s)', async (storeSessionInDatabase) => {
+    const stored = new Map<string, string>()
+    const { site, admin, person } = await start('serial', {
+      plugins: [adminPlugin()], session: { storeSessionInDatabase },
+      secondaryStorage: { get: (key) => stored.get(key) ?? null, set: (key, value) => { stored.set(key, value) }, delete: (key) => { stored.delete(key) } },
+    })
+    const { browser, user } = await person()
+    const other = await person()
+    expect(await signedIn(site, browser)).toEqual(everywhere)
+    await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { banned: true } })
+    const { cookie } = browser
+    expect(await signedIn(site, browser)).toEqual(nowhere)
+    expect((await site.browser().fetch('/auth/update-user', { headers: { cookie }, body: { name: 'Still here' } })).status).toBe(401)
+    expect(await signedIn(site, other.browser)).toEqual(everywhere)
+    expect(await signedIn(site, admin)).toEqual(everywhere)
+  }, 60_000)
+
+  it('starts again when its end moves, which ends sessions too', async () => {
+    const { site, person, sessions } = await start('serial', { plugins: [adminPlugin()] })
+    const { browser, user } = await person()
+    const set = (data: object) => site.payload.db.updateOne({ collection: 'users', id: user.id, data })
+    await set({ banned: true, banExpires: new Date(Date.now() - 1000).toISOString() })
+    expect(await sessions(user)).toBe(1)
+    await set({ banExpires: new Date(Date.now() + 1e7).toISOString() })
+    expect(await sessions(user)).toBe(0)
+    expect(await signedIn(site, browser)).toEqual(nowhere)
+  }, 60_000)
 
   it('that has ended, or is lifted, is none', async () => {
     const { site, admin, person, sessions } = await start('serial', { plugins: [adminPlugin()] })
