@@ -6,6 +6,7 @@
 
 import type { BasePayload } from 'payload'
 import type { PayloadWithAuth } from '../plugin/index.js'
+import { isBanned } from './keyOwner.js'
 import { isApiKeyRequest } from './apiKeyRequest.js'
 
 type KeyOptIn = {
@@ -76,7 +77,8 @@ export async function getServerSession<TUser = DefaultUser>(
       return null
     }
 
-    if (!allowTokens && (await isApiKeyRequest(payloadWithAuth.betterAuth, { headers, path: '/get-session' }))) {
+    const isApiKey = await isApiKeyRequest(payloadWithAuth.betterAuth, { headers, path: '/get-session' })
+    if (!allowTokens && isApiKey) {
       return null
     }
 
@@ -89,7 +91,7 @@ export async function getServerSession<TUser = DefaultUser>(
       headers,
       query: { disableRefresh: true },
     })
-    return session as Session<TUser> | null
+    return isApiKey && isBanned(session?.user) ? null : session as Session<TUser> | null
   } catch (error) {
     console.error('[session] Error getting session:', error)
     return null

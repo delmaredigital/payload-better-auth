@@ -26,7 +26,7 @@
  */
 
 import type { Access, FieldAccess, PayloadRequest } from 'payload'
-import { isSessionUser, scopesOf, scopeSatisfies } from './credential.js'
+import { isProbe, isSessionUser, scopesOf, scopeSatisfies } from './credential.js'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -121,7 +121,8 @@ function roleOptions(options: string | RoleAccessOptions | undefined): RoleAcces
 /** The user a rule may rely on: nobody, for an API key or token the rule didn't allow. */
 function trustedUser<T extends object>(user: T | null | undefined, { allowTokens = false }: TokenOptIn): T | null {
   if (!user) return null
-  if (isSessionUser(user) || allowTokens === true) return user
+  if (isSessionUser(user)) return user
+  if (allowTokens === true) return isProbe(user) ? null : user
   if (!allowTokens) return null
   const [, resource, action] = /^(.*):([^:]*)$/.exec(allowTokens) ?? []
   const scopes = scopesOf(user, 'apiKey') ?? scopesOf(user, 'oauthToken') ?? []

@@ -22,9 +22,10 @@ import {
 import type { ApiKeyPermissionsConfig } from '../types/apiKey.js'
 import { getRoleField, hasAnyRole, normalizeRoles } from '../utils/access.js'
 import { leaveRecordsToUser } from '../adapter/deleteUser.js'
-import { payloadMajor, refuseAnotherPayload, warnAboutOpenUsers } from './startupChecks.js'
+import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
+import { isBanned } from '../utils/keyOwner.js'
 
 export type Auth = ReturnType<typeof betterAuth>
 // PayloadWithAuth from types
@@ -517,16 +518,14 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
       const basePath = ((auth.options as { basePath?: string } | undefined)?.basePath ?? '/api/auth').replace(/\/+$/, '')
       const authPath = route.startsWith(`${basePath}/`) ? route.slice(basePath.length) : route
       const readsSession = req.method === 'GET' && authPath === '/get-session'
-      if (
-        !readsSession &&
-        (await isApiKeyRequest(auth, {
-          headers: request.headers,
-          path: authPath,
-          request,
-          body: parsedBody,
-          query: Object.fromEntries(url.searchParams),
-        }))
-      ) {
+      const viaApiKey = await isApiKeyRequest(auth, {
+        headers: request.headers,
+        path: authPath,
+        request,
+        body: parsedBody,
+        query: Object.fromEntries(url.searchParams),
+      })
+      if (viaApiKey && !readsSession) {
         return new Response(
           JSON.stringify({ error: 'Forbidden: API keys cannot be used here. Sign in instead.' }),
           { status: 403, headers: { 'Content-Type': 'application/json' } }
@@ -610,6 +609,10 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
 
       const response = await auth.handler(request)
 
+      if (viaApiKey && response.ok) {
+        const session = (await response.clone().json().catch(() => null)) as { user?: unknown } | null
+        if (isBanned(session?.user)) return Response.json(null)
+      }
       return response
     } catch (error) {
       console.error('[better-auth] Endpoint handler error:', error)
@@ -936,7 +939,7 @@ export function createBetterAuthPlugin(
         betterAuth: {
           ...(config.custom?.betterAuth as Record<string, unknown> | undefined),
           authBasePath,
-          // `requirePermission` reads it for OAuth tokens.
+          // `requirePermission` reads it: whose keys and tokens count.
           apiKeyRole: options.admin?.apiKey?.requiredRole ?? options.admin?.login?.requiredRole ?? 'admin',
         },
       },
@@ -976,9 +979,6 @@ export function createBetterAuthPlugin(
           return
         }
 
-        // Not awaited: a rule that hangs must not keep the site from starting.
-        void warnAboutOpenUsers(payload).catch(() => {})
-
         // Create an auth instance bound to THIS payload. Do NOT reuse a
         // module-level singleton across instances: a second Payload instance
         // (monorepo dev server, multi-tenant, parallel tests) would otherwise be
@@ -991,6 +991,8 @@ export function createBetterAuthPlugin(
           console.error('[better-auth] Failed to create auth:', error)
           throw error
         }
+        // Not awaited: a rule that hangs must not keep the site from starting.
+        void warnAboutOpenRules(payload, auth).catch(() => {})
         leaveRecordsToUser(payload, auth)
         authInstance = auth // retained only as an HMR/back-compat reference
 
@@ -1260,7 +1262,7 @@ export function betterAuthStrategy(
                   depth: 0,
                 })
 
-                if (users.docs.length > 0) {
+                if (users.docs.length > 0 && !isBanned(users.docs[0], auth)) {
                   // Extract org context and scopes from JWT claims
                   const oauthOrgId = (jwtPayload as Record<string, unknown>).organizationId
                   const oauthScopes = typeof jwtPayload.scope === 'string'
@@ -1398,6 +1400,9 @@ export function betterAuthStrategy(
         // it knows which headers or getter the site configured. Without a plugin to ask,
         // the usual headers count when they lead to a key's row.
         const viaApiKey = await isApiKeyRequest(auth, { headers, path: '/get-session' })
+        if (viaApiKey && isBanned(users.docs[0], auth)) {
+          return { ...(responseHeadersResult ?? {}), user: null }
+        }
         let apiKeyScopes: string[] | undefined = viaApiKey ? unknownScopes() : undefined
         const mayBeApiKey = viaApiKey ?? Boolean(headers.get('x-api-key') || headers.get('authorization'))
         const sessionId = (sessionData.session as Record<string, unknown> | null)?.id

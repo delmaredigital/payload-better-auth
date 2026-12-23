@@ -1100,7 +1100,7 @@ export function betterAuthCollections(
 
     const slugOf = (modelName: string) => (usePlural ? pluralize(modelName) : modelName)
     const deleteOptions: DeleteUserOptions = {
-      ...userRecords(tables, slugOf),
+      records: userRecords(tables, slugOf),
       apiKeys: tables.apikey && {
         collection: slugOf(tables.apikey.modelName ?? 'apikey'),
         organizations: tables.organization && slugOf(tables.organization.modelName ?? 'organization'),

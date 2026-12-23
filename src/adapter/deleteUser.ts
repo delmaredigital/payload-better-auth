@@ -21,6 +21,7 @@ import { getTableConfig as sqliteTable, SQLiteTable } from 'drizzle-orm/sqlite-c
 import type {
   BaseDatabaseAdapter, BasePayload, CollectionBeforeDeleteHook, CollectionSlug, Config, PayloadRequest, Where,
 } from 'payload'
+import { APIError as BetterAuthError } from 'better-auth/api'
 import type { getAuthTables } from 'better-auth/db'
 import { hasCollectionOrFieldHooks, payloadTableName } from './atomic-postgres.js'
 
@@ -30,52 +31,26 @@ type ID = string | number
 /** A collection whose documents belong to one user, and the field that says which. */
 export type UserRecords = { collection: string; field: string }
 
-/** Invitations belong to their organization, though they require the user who sent them. */
-type Invitations = {
-  collection: string
-  inviter: string
-  organization: string
-  members: { collection: string; user: string; organization: string }
-}
-
 export type DeleteUserOptions = {
   records: UserRecords[]
-  invitations?: Invitations
   apiKeys?: { collection: string; organizations?: string; organizationConfigs?: string[] }
 }
 
 /** Records without which an optional user makes no sense: a deleted user's tokens must not live on. */
 const DELETE_THOUGH_OPTIONAL = ['oauthAccessToken', 'oauthConsent']
 
-export function userRecords(
-  tables: AuthTables,
-  slugOf: (modelName: string) => string
-): Pick<DeleteUserOptions, 'records' | 'invitations'> {
-  const slug = (modelKey: string) => slugOf(tables[modelKey].modelName ?? modelKey)
-  const relation = (modelKey: string, fieldKey: string) =>
-    (tables[modelKey].fields[fieldKey]?.fieldName ?? fieldKey).replace(/(_id|Id)$/, '')
-
-  const records = Object.entries(tables).flatMap(([modelKey, table]) =>
-    Object.entries(table.fields).flatMap(([fieldKey, { references, required }]) => {
+/**
+ * Invitations they sent are among these. An invitation can't be left without a sender, and
+ * is not handed to someone else either: it would show that person's name and address.
+ */
+export function userRecords(tables: AuthTables, slugOf: (modelName: string) => string): UserRecords[] {
+  return Object.entries(tables).flatMap(([modelKey, table]) =>
+    Object.entries(table.fields).flatMap(([fieldKey, { fieldName = fieldKey, references, required }]) => {
       const pointsAtUser = references && [tables.user?.modelName, 'user'].includes(references.model) &&
         (!references.field || references.field === 'id')
       if (!pointsAtUser || !(required || DELETE_THOUGH_OPTIONAL.includes(modelKey))) return []
-      return modelKey === 'invitation' ? [] : [{ collection: slug(modelKey), field: relation(modelKey, fieldKey) }]
+      return [{ collection: slugOf(table.modelName ?? modelKey), field: fieldName.replace(/(_id|Id)$/, '') }]
     }))
-
-  return {
-    records,
-    ...(tables.invitation && tables.member && {
-      invitations: {
-        collection: slug('invitation'),
-        inviter: relation('invitation', 'inviterId'),
-        organization: relation('invitation', 'organizationId'),
-        members: {
-          collection: slug('member'), user: relation('member', 'userId'), organization: relation('member', 'organizationId'),
-        },
-      },
-    }),
-  }
 }
 
 /** Shown to whoever tried: they were allowed to delete this user. */
@@ -85,7 +60,7 @@ const refusal = (message: string) => new APIError(message, 409, undefined, true)
 // What goes along
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** One change that deleting users takes: remove documents, or hand them to someone else. */
+/** Documents that go with the users. */
 type Change = {
   collection: string
   /** Documents where this field is one of the values. */
@@ -93,15 +68,12 @@ type Change = {
   values: ID[]
   /** Not those that name one of these api-key configurations. */
   exceptConfigs?: string[]
-  handTo?: ID
-  /** The field that points at the user, when that isn't `field`. */
-  pointer?: string
 }
 
 const fieldExists = (payload: BasePayload, slug: string, field: string) =>
   payload.collections[slug as CollectionSlug]?.config.flattenedFields.some(({ name }) => name === field)
 
-async function changesFor(req: PayloadRequest, users: ID[], { records, invitations, apiKeys }: DeleteUserOptions): Promise<Change[]> {
+async function changesFor(req: PayloadRequest, users: ID[], { records, apiKeys }: DeleteUserOptions): Promise<Change[]> {
   const { payload } = req
   const changes: Change[] = records
     .filter(({ collection, field }) => fieldExists(payload, collection, field))
@@ -112,9 +84,6 @@ async function changesFor(req: PayloadRequest, users: ID[], { records, invitatio
     changes.push({
       collection: apiKeys.collection, field: 'referenceId', values: users.map(String), exceptConfigs: apiKeys.organizationConfigs,
     })
-  }
-  if (invitations && fieldExists(payload, invitations.collection, invitations.inviter)) {
-    changes.push(...await invitationChanges(req, users, invitations))
   }
   return changes
 }
@@ -142,44 +111,6 @@ async function refuseSharedKeys(
   }
 }
 
-/** Hand invitations to someone who stays in the organization: an owner, an admin, or anyone. With nobody left, they go. */
-async function invitationChanges(
-  req: PayloadRequest,
-  users: ID[],
-  { collection, inviter, organization, members }: Invitations
-): Promise<Change[]> {
-  const { payload } = req
-  const { docs } = await payload.find({
-    collection: collection as CollectionSlug, where: { [inviter]: { in: users } }, pagination: false, depth: 0, overrideAccess: true, req,
-  })
-  const byOrganization = new Map<ID, ID[]>()
-  for (const doc of docs as unknown as Array<Record<string, ID>>) {
-    byOrganization.set(doc[organization], [...(byOrganization.get(doc[organization]) ?? []), doc.id])
-  }
-
-  const changes: Change[] = []
-  for (const [id, values] of byOrganization) {
-    let user: ID | undefined
-    for (const role of ['owner', 'admin', undefined]) {
-      const { docs: [member] } = await payload.find({
-        collection: members.collection as CollectionSlug,
-        where: {
-          and: [
-            { [members.organization]: { equals: id } },
-            { [members.user]: { not_in: users } },
-            ...(role ? [{ role: { contains: role } }] : []),
-          ],
-        },
-        sort: 'createdAt', limit: 1, depth: 0, overrideAccess: true, req,
-      })
-      user = (member as unknown as Record<string, ID> | undefined)?.[members.user]
-      if (user !== undefined) break
-    }
-    changes.push({ collection, field: 'id', pointer: inviter, values, ...(user !== undefined && { handTo: user }) })
-  }
-  return changes
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Refusing early, with a reason
 // ─────────────────────────────────────────────────────────────────────────────
@@ -190,7 +121,7 @@ type ForeignKey = { onDelete?: string; reference: () => { columns: Column[]; for
 /** Drizzle's connection, a transaction or not. Postgres has `execute` and SQLite `run`. */
 type Connection = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  select: any; delete: any; update: any
+  select: any; delete: any
   execute?: (query: SQL) => Promise<unknown>
   run?: (query: SQL) => Promise<unknown>
 }
@@ -224,7 +155,7 @@ async function refuseIfReferenced(req: PayloadRequest, usersSlug: string, id: ID
   if (!tables || !drizzle || !users) return
   const transactionID = await req.transactionID
   const connection = (transactionID && sessions?.[transactionID]?.db) || drizzle
-  const cleared = new Set(changes.map(({ collection, field, pointer = field }) => tableOf(payload, collection)?.[pointer]))
+  const cleared = new Set(changes.map(({ collection, field }) => tableOf(payload, collection)?.[field]))
 
   for (const table of Object.values(tables)) {
     const config = is(table, SQLiteTable) ? sqliteTable(table) : is(table, PgTable) ? postgresTable(table) : undefined
@@ -387,22 +318,18 @@ async function applyWithPayload(req: PayloadRequest, change: Change): Promise<vo
   const { payload } = req
   const collection = change.collection as CollectionSlug
   const where = matching(change)
-  const { errors } = change.handTo !== undefined
-    ? await payload.update({ collection, where, data: { [change.pointer!]: change.handTo } as never, overrideAccess: true, depth: 0, req })
-    : await payload.delete({ collection, where, overrideAccess: true, depth: 0, req })
+  const { errors } = await payload.delete({ collection, where, overrideAccess: true, depth: 0, req })
   if (errors.length > 0) {
-    throw refusal(`[payload-better-auth] The user was not deleted: could not ${change.handTo !== undefined ? 'update' : 'delete'} their ${change.collection}: ${errors[0].message}`)
+    throw refusal(`[payload-better-auth] The user was not deleted: could not delete their ${change.collection}: ${errors[0].message}`)
   }
 }
 
-function statementFor(payload: BasePayload, connection: Connection, { collection, field, values, exceptConfigs = [], handTo, pointer }: Change): Statement {
+function statementFor(payload: BasePayload, connection: Connection, { collection, field, values, exceptConfigs = [] }: Change): Statement {
   const table = tableOf(payload, collection)!
   const where = exceptConfigs.length > 0
     ? and(inArray(table[field], values), or(isNull(table.configId), notInArray(table.configId, exceptConfigs)))
     : inArray(table[field], values)
-  return handTo !== undefined
-    ? connection.update(table).set({ [pointer!]: handTo }).where(where)
-    : connection.delete(table).where(where)
+  return connection.delete(table).where(where)
 }
 
 const turns = new WeakMap<object, Promise<unknown>>()
@@ -410,7 +337,7 @@ const held = new AsyncLocalStorage<Connection[]>()
 
 /**
  * Payload deletes several users at once on one connection. One after the other, savepoints
- * don't get mixed up, and nobody is handed something of a user who is about to go.
+ * don't get mixed up.
  */
 async function inTurn<T>(connection: Connection, work: () => Promise<T>): Promise<T> {
   const holding = held.getStore() ?? []
@@ -452,7 +379,15 @@ export function leaveRecordsToUser(payload: BasePayload, auth: unknown): void {
   void context?.then(({ internalAdapter }) => {
     const deleteUser = internalAdapter?.deleteUser
     if (!deleteUser) return
-    internalAdapter.deleteUser = (...args) => deleting.run(true, () => deleteUser(...args))
+    internalAdapter.deleteUser = async (...args) => {
+      try {
+        return await deleting.run(true, () => deleteUser(...args))
+      } catch (error) {
+        // Better Auth doesn't know Payload's errors, and would answer without the reason.
+        if (!(error instanceof APIError) || !error.isPublic) throw error
+        throw new BetterAuthError(error.status as 409, { message: error.message })
+      }
+    }
   }, () => {})
 }
 

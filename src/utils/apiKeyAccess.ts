@@ -24,6 +24,7 @@ import type { Access, PayloadRequest } from 'payload'
 import type { PayloadWithAuth } from '../types/betterAuth.js'
 import { getRoleField, hasAnyRole, normalizeRoles } from './access.js'
 import { isSessionUser, scopesOf, scopeSatisfies } from './credential.js'
+import { isBanned, personOfKey } from './keyOwner.js'
 import { scopesAreUnknown } from './apiKeyRequest.js'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -37,6 +38,13 @@ export type ApiKeyPermissionConfig = {
    * @default false
    */
   allowAuthenticatedUsers?: boolean
+  /**
+   * Also accept keys and OAuth access tokens of people who may not manage API keys
+   * themselves, such as keys your server makes for customers. An OAuth token has the
+   * scopes its owner agreed to, so this lets them give any app this permission.
+   * @default false
+   */
+  allowAnyOwner?: boolean
   /**
    * Custom function to extract API key from request.
    * By default, extracts from Authorization: Bearer <key> header.
@@ -86,9 +94,14 @@ export function extractApiKeyFromRequest(req: PayloadRequest): string | null {
 }
 
 /** Minimal typed view of the api-key plugin endpoint we call. */
+type VerifiedKey = {
+  configId?: string | null
+  permissions?: Record<string, string[]> | null
+  referenceId?: unknown
+}
 interface VerifyApiKeyResult {
   valid: boolean
-  key?: { permissions?: Record<string, string[]> | null } | null
+  key?: VerifiedKey | null
 }
 interface ApiKeyApi {
   verifyApiKey(args: {
@@ -105,15 +118,15 @@ interface ApiKeyApi {
 async function getVerifiedKey(
   req: PayloadRequest,
   apiKey: string
-): Promise<{ permissions?: Record<string, string[]> | null } | null> {
+): Promise<VerifiedKey | null> {
   const auth = (req.payload as PayloadWithAuth).betterAuth
   if (!auth) return null
   const holder = req as unknown as {
-    __baVerifiedKeys?: Map<string, { permissions?: Record<string, string[]> | null } | null>
+    __baVerifiedKeys?: Map<string, VerifiedKey | null>
   }
   const cache = (holder.__baVerifiedKeys ??= new Map())
   if (cache.has(apiKey)) return cache.get(apiKey) ?? null
-  let value: { permissions?: Record<string, string[]> | null } | null = null
+  let value: VerifiedKey | null = null
   try {
     const result = await (auth.api as unknown as ApiKeyApi).verifyApiKey({ body: { key: apiKey } })
     value = result.valid === true ? (result.key ?? null) : null
@@ -139,34 +152,53 @@ function resolvedScopes(req: PayloadRequest): string[] | undefined {
 }
 
 /**
- * Could the owner of this OAuth token have been given an API key? That takes the role that
- * manages keys, where anyone may consent to a token. A rule made for keys alone must not
- * give someone more through a token than they may do themselves.
+ * Has this person the role that manages API keys? A rule made for keys must not give
+ * someone more through a key or token than they may do themselves: anyone may consent to
+ * a token, and a key stays when its owner loses the role.
  */
-function ownerManagesKeys({ payload, user }: PayloadRequest): boolean {
+function managesKeys({ payload }: PayloadRequest, user: object | null): boolean {
   const { custom } = payload?.config ?? {}
   const role = (custom?.betterAuth as { apiKeyRole?: string | string[] } | undefined)?.apiKeyRole ?? 'admin'
   return hasAnyRole(user, normalizeRoles(role), { roleField: getRoleField(payload?.config), allowTokens: true })
+}
+
+/**
+ * May whoever owns this request's key or token still use it here? The auth strategy has
+ * turned away banned people already. It doesn't see a key when Better Auth makes no
+ * sessions for keys, so the owner is looked up then. Organizations always may.
+ */
+async function ownerMay(req: PayloadRequest, apiKey: string | null, anyone: boolean): Promise<boolean> {
+  if (!isSessionUser(req.user) && req.user && (scopesOf(req.user, 'oauthToken') || resolvedScopes(req))) {
+    return anyone || managesKeys(req, req.user)
+  }
+  const key = apiKey ? await getVerifiedKey(req, apiKey) : null
+  if (!key) return false
+  const { betterAuth } = req.payload as PayloadWithAuth
+  const person = await personOfKey(req.payload, betterAuth, key)
+  if (person === undefined) return true
+  return person !== null && !isBanned(person, betterAuth) && (anyone || managesKeys(req, person))
 }
 
 type Has = (resource: string, action: string) => Promise<boolean>
 
 /** The rule behind every permission helper: which requests have scopes to look at, and whose. */
 function permissionRule(
-  { allowAuthenticatedUsers = false, extractApiKey = extractApiKeyFromRequest }: ApiKeyPermissionConfig,
+  { allowAuthenticatedUsers = false, allowAnyOwner = false, extractApiKey = extractApiKeyFromRequest }: ApiKeyPermissionConfig,
   isEnough: (has: Has) => Promise<boolean>
 ): Access {
   return async ({ req }) => {
+    const anyone = allowAuthenticatedUsers || allowAnyOwner
     const tokenScopes = scopesOf(req.user, 'oauthToken')
     if (tokenScopes) {
-      if (!allowAuthenticatedUsers && !ownerManagesKeys(req)) return false
-      return isEnough(async (resource, action) => scopeSatisfies(tokenScopes, resource, action))
+      return (await ownerMay(req, null, anyone)) &&
+        isEnough(async (resource, action) => scopeSatisfies(tokenScopes, resource, action))
     }
 
     const apiKey = extractApiKey(req)
     if (allowAuthenticatedUsers && !apiKey && isSessionUser(req.user)) return true
     if (!apiKey && !keyFoundElsewhere(req, extractApiKey)) return false
-    return isEnough((resource, action) => verifyKeyPermission(req, apiKey, resource, action))
+    return (await isEnough((resource, action) => verifyKeyPermission(req, apiKey, resource, action))) &&
+      ownerMay(req, apiKey, anyone)
   }
 }
 
@@ -216,8 +248,9 @@ async function verifyKeyOnly(req: PayloadRequest, apiKey: string | null): Promis
 
 /**
  * Require a specific permission on an API key, or a scope of the same name on an OAuth
- * access token. A token also needs an owner who may do this without it: with
- * `allowAuthenticatedUsers` that is anyone, otherwise someone who may manage API keys.
+ * access token. Either also needs an owner who may do this without it: with
+ * `allowAuthenticatedUsers` that is anyone, otherwise someone who may manage API keys, or
+ * an organization. `allowAnyOwner` turns that off.
  *
  * @param resource - Collection slug (e.g., 'posts')
  * @param action - Permission action: 'read' or 'write'
@@ -326,6 +359,7 @@ export function allowSessionOrAnyPermission(
  * Require a valid API key (no specific permissions checked). An OAuth token is not one:
  * without a permission to look for, nothing says that it was meant for this.
  * Useful for apps that use role-based access and just need to verify the key exists.
+ * Anyone's key counts, unless its owner is banned or gone.
  *
  * @example
  * ```ts
@@ -335,7 +369,7 @@ export function allowSessionOrAnyPermission(
  * ```
  */
 export function requireApiKey(
-  config: ApiKeyPermissionConfig = {}
+  config: Omit<ApiKeyPermissionConfig, 'allowAnyOwner'> = {}
 ): Access {
   const {
     allowAuthenticatedUsers = false,
@@ -352,6 +386,6 @@ export function requireApiKey(
 
     if (!apiKey && !keyFoundElsewhere(req, extractApiKey)) return false
 
-    return verifyKeyOnly(req, apiKey)
+    return (await verifyKeyOnly(req, apiKey)) && ownerMay(req, apiKey, true)
   }
 }

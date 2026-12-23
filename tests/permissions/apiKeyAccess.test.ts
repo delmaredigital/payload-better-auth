@@ -59,7 +59,7 @@ describe('verifyKeyPermission fast path (H7/M11: use strategy-resolved scopes)',
   // verifyApiKey. We assert no betterAuth.api access is needed by omitting it:
   // if the code fell through to verifyApiKey it would throw / deny.
   const reqWithScopes = (scopes: string[]) =>
-    mockReq({ 'x-api-key': 'sk_live' }, { id: 1, apiKeyScopes: scopes })
+    mockReq({ 'x-api-key': 'sk_live' }, { id: 1, role: 'admin', apiKeyScopes: scopes })
 
   it('grants when a matching scope is present', async () => {
     const access = requirePermission('posts', 'write')

@@ -43,6 +43,18 @@ export function isSessionUser(user: unknown): boolean {
   return (Object.keys(SCOPE_FIELDS) as Array<keyof typeof SCOPE_FIELDS>).every((kind) => scopesOf(user, kind) === undefined)
 }
 
+const probes = new WeakSet<object>()
+
+/** An admin's key or token without any scope, for asking a rule what it would let through. */
+export function probeWith<T extends object>(user: T, kind: keyof typeof SCOPE_FIELDS): T {
+  const probe = { ...user, ...credentialFields({ kind, scopes: [] }) }
+  probes.add(probe)
+  return probe
+}
+
+/** A rule with `allowTokens: true` lets every one of them in on purpose, so it isn't worth a warning. */
+export const isProbe = (user: object): boolean => probes.has(user)
+
 /** Do these scopes (`resource:action`) include a permission? The older create, update and delete each count as write. */
 export function scopeSatisfies(scopes: string[], resource: string, action: string): boolean {
   if (scopes.includes(`${resource}:${action}`)) return true

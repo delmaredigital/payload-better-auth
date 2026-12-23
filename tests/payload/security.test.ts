@@ -6,7 +6,9 @@
 import { admin as adminPlugin, jwt } from 'better-auth/plugins'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { CollectionBeforeDeleteHook, Plugin } from 'payload'
-import { allowSessionOrPermission, createSessionHelpers, getServerSession, getServerUser, isAdmin, isAdminOrSelf } from '../../src/index.js'
+import {
+  allowSessionOrPermission, createSessionHelpers, getServerSession, getServerUser, isAdmin, isAdminOrSelf, requireApiKey, requirePermission,
+} from '../../src/index.js'
 import { createPasskeyDevice } from './passkeyDevice.js'
 import { ORIGIN, PASSWORD, startSite, totpCode, type Browser, type IDType } from './site.js'
 
@@ -214,8 +216,14 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
       const { browser, user, records, before } = await resident('author')
       const { id } = await site.payload.create({ collection: 'articles', data: { author: idType === 'serial' ? Number(user.id) : user.id }, overrideAccess: true })
       const reason = /"articles" still has records with a required "author_id"/
-      expect((await browser.fetch('/auth/delete-user', { body: { password: PASSWORD } })).status).toBeGreaterThanOrEqual(400)
-      expect(await records()).toEqual(before)
+      for (const response of [
+        await browser.fetch('/auth/delete-user', { body: { password: PASSWORD } }),
+        await admin.fetch('/auth/admin/remove-user', { body: { userId: String(user.id) } }),
+      ]) {
+        expect(response.status, JSON.stringify(response.json)).toBe(409)
+        expect(response.json.message).toMatch(reason)
+        expect(await records()).toEqual(before)
+      }
       const one = await admin.fetch(`/users/${user.id}`, { method: 'DELETE' })
       expect(one.status).toBe(409)
       expect(one.json.errors[0].message).toMatch(reason)
@@ -333,52 +341,113 @@ describe('sites that differ', () => {
     }, 60_000)
   })
 
-  it('leaves invitations to the organization they are for', async () => {
+  it('ends the invitations of someone who leaves, in every organization, and no others', async () => {
     const site = await start('serial', { collections: { organizationApiKeyConfigs: [] } })
-    const count = counter(site)
-    const [owner, guest] = [site.browser(), site.browser()]
+    const [owner, guest, friend] = [site.browser(), site.browser(), site.browser()]
     const ownerUser = await owner.signUp('owner')
     const guestUser = await guest.signUp('guest')
+    const friendUser = await friend.signUp('friend')
     const { json: org } = await owner.fetch('/auth/organization/create', { body: { name: 'Org', slug: 'org' } })
-    const { json: own } = await guest.fetch('/auth/organization/create', { body: { name: 'Own', slug: 'own' } })
     await site.payload.create({
       collection: 'members', data: { organization: Number(org.id), user: Number(guestUser.id), role: 'admin', createdAt: new Date().toISOString() }, overrideAccess: true,
     })
-    const friend = site.browser()
-    const friendUser = await friend.signUp('friend')
-    for (const { id: organizationId } of [org, own]) {
-      const { status } = await guest.fetch('/auth/organization/invite-member', { body: { email: friendUser.email, role: 'member', organizationId } })
+    const invite = async (browser: Browser, email: string) => {
+      const { status, json } = await browser.fetch('/auth/organization/invite-member', { body: { email, role: 'member', organizationId: org.id } })
       expect(status).toBe(200)
+      return json
     }
+    const ended = await invite(guest, friendUser.email)
+    const kept = await invite(owner, 'other@example.test')
     expect((await guest.fetch('/auth/delete-user', { body: { password: PASSWORD } })).status).toBe(200)
-    const { docs } = await site.payload.find({ collection: 'invitations', depth: 0, overrideAccess: true })
-    expect(docs).toEqual([expect.objectContaining({ organization: Number(org.id), inviter: Number(ownerUser.id), status: 'pending' })])
 
+    const { docs } = await site.payload.find({ collection: 'invitations', depth: 0, overrideAccess: true })
+    expect(docs).toEqual([expect.objectContaining({ id: Number(kept.id), inviter: Number(ownerUser.id) })])
     await site.payload.update({ collection: 'users', id: friendUser.id, data: { emailVerified: true }, overrideAccess: true })
-    expect((await friend.fetch('/auth/organization/accept-invitation', { body: { invitationId: String(docs[0].id) } })).status).toBe(200)
-    expect(await count('members', { user: { equals: friendUser.id } })).toBe(1)
+    const accept = (invitationId: string) => friend.fetch('/auth/organization/accept-invitation', { body: { invitationId } })
+    expect((await accept(String(ended.id))).status).toBe(400)
+    expect((await accept(String((await invite(owner, friendUser.email)).id))).status).toBe(200)
   }, 60_000)
 
-  it('hands invitations to nobody who is leaving too', async () => {
-    const site = await start('serial', { collections: { organizationApiKeyConfigs: [] } })
-    const admin = site.browser()
-    await admin.signUp('admin')
-    const people = []
-    for (const name of ['owner', 'second', 'third']) people.push(await site.browser().signUp(name))
-    const create = (collection: string, data: object) =>
-      site.payload.create({ collection, data: { createdAt: new Date().toISOString(), ...data } as never, overrideAccess: true })
-    const { id: organization } = await create('organizations', { name: 'Org', slug: 'org' })
-    for (const [index, { id }] of people.entries()) {
-      await create('members', { organization, user: Number(id), role: ['owner', 'admin', 'member'][index] })
-      await create('invitations', { organization, inviter: Number(id), email: `${index}@example.test`, role: 'member', status: 'pending', expiresAt: new Date(Date.now() + 1e8).toISOString() })
-    }
-    const { json } = await admin.fetch(`/users?where[id][in]=${people[0].id},${people[1].id}`, { method: 'DELETE' })
-    expect(json).toMatchObject({ errors: [], docs: [{}, {}] })
-    const { docs } = await site.payload.find({ collection: 'invitations', depth: 0, overrideAccess: true })
-    expect(docs.map((doc) => (doc as unknown as { inviter: number }).inviter)).toEqual([1, 1, 1].map(() => Number(people[2].id)))
-    expect((await admin.fetch(`/users/${people[2].id}`, { method: 'DELETE' })).status).toBe(200)
-    expect(await counter(site)('invitations')).toBe(0)
-  }, 60_000)
+  describe.each([true, false])('an API key (makes sessions: %s)', (enableSessionForAPIKeys) => {
+    let site: Site
+    let admin: Browser
+    let second: { id: string; email: string }
+    let member: { id: string; email: string }
+    const keys: Record<string, string> = {}
+    const status = async (key: string, path = '/notes') => (await site.browser().fetch(path, { headers: { 'x-api-key': keys[key] } })).status
+    const set = (id: string, data: object) => site.payload.update({ collection: 'users', id, data, overrideAccess: true })
+
+    beforeAll(async () => {
+      const rateLimit = { enabled: false }
+      site = await start('serial', {
+        plugins: [adminPlugin()],
+        apiKeyConfigs: [{ configId: 'default', enableSessionForAPIKeys, rateLimit }, { configId: 'teams', references: 'organization', rateLimit }],
+        collections: { organizationApiKeyConfigs: ['teams'] },
+        latePlugins: [(config) => ({
+          ...config,
+          collections: [...config.collections!, ...Object.entries({
+            forkeys: requirePermission('notes', 'read'), foranyone: requirePermission('notes', 'read', { allowAnyOwner: true }), anykey: requireApiKey(),
+          }).map(([slug, read]) => ({ slug, access: { read }, fields: [] }))],
+        })],
+      })
+      admin = site.browser()
+      await admin.signUp('admin')
+      second = await site.browser().signUp('second')
+      member = await site.browser().signUp('member')
+      await set(second.id, { role: 'admin' })
+      const { json: org } = await admin.fetch('/auth/organization/create', { body: { name: 'Org', slug: 'org' } })
+      const make = async (name: string, body: object) => {
+        const api = site.payload.betterAuth.api as unknown as { createApiKey: (args: object) => Promise<{ key: string }> }
+        keys[name] = (await api.createApiKey({ body: { name, permissions: { notes: ['read'] }, ...body } })).key
+      }
+      await make('second', { userId: String(second.id) })
+      await make('member', { userId: String(member.id) })
+      // The organization has the id of the admin.
+      await make('organization', { configId: 'teams', organizationId: String(org.id), userId: '1' })
+    }, 60_000)
+
+    it('counts for a rule about keys while its owner may manage keys', async () => {
+      expect(await status('second', '/forkeys')).toBe(200)
+      await set(second.id, { role: 'user' })
+      expect(await status('second', '/forkeys')).toBe(403)
+      // As a member they may still read notes, through a key too.
+      expect([await status('second'), await status('second', '/foranyone'), await status('second', '/anykey')]).toEqual([200, 200, 200])
+      await set(second.id, { role: 'admin' })
+      expect(await status('second', '/forkeys')).toBe(200)
+      expect([await status('member', '/forkeys'), await status('member', '/foranyone')]).toEqual([403, 200])
+    })
+
+    it('stops with a ban of its owner, and works again when that ends', async () => {
+      const all = async () => [await status('second'), await status('second', '/forkeys'), await status('second', '/foranyone'), await status('second', '/anykey')]
+      for (const [ban, answer] of [
+        [{ banned: true, banExpires: null }, 403],
+        [{ banned: true, banExpires: new Date(Date.now() + 1e8).toISOString() }, 403],
+        [{ banned: true, banExpires: new Date(Date.now() - 1e4).toISOString() }, 200],
+        [{ banned: false, banExpires: null }, 200],
+      ] as const) {
+        await set(second.id, ban)
+        expect(await all(), JSON.stringify(ban)).toEqual([answer, answer, answer, answer])
+        const headers = new Headers({ 'x-api-key': keys.second })
+        const owner = enableSessionForAPIKeys && answer === 200 ? expect.objectContaining({ email: second.email }) : null
+        expect(await getServerUser(site.payload, headers, { allowTokens: true })).toEqual(owner)
+        expect((await site.browser().fetch('/auth/get-session', { headers: { 'x-api-key': keys.second } })).json?.user ?? null).toEqual(owner)
+      }
+    })
+
+    it('of an organization works as before, whoever has the same id', async () => {
+      // With sessions for keys, Better Auth refuses those of organizations before any rule is asked.
+      expect(await status('organization', '/forkeys')).toBe(200)
+      await set('1', { role: 'user', banned: true })
+      expect(await status('organization', '/forkeys')).toBe(200)
+      await set('1', { role: 'admin', banned: false })
+    })
+
+    it('stops when its owner is gone', async () => {
+      const row = { key: 'x', name: 'left behind', referenceId: '999', configId: 'default' }
+      await site.payload.update({ collection: 'apikeys', where: { name: { equals: 'member' } }, data: { referenceId: row.referenceId }, overrideAccess: true })
+      expect([await status('member'), await status('member', '/foranyone'), await status('member', '/anykey')]).toEqual([403, 403, 403])
+    })
+  })
 
   it('keeps the api-key configuration that was asked for', async () => {
     const site = await start('serial', {

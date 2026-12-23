@@ -1,10 +1,12 @@
+import { apiKey } from '@better-auth/api-key'
 import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { buildConfig, type Access, type CollectionConfig, type Config, type Field, type Plugin } from 'payload'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   betterAuthStrategy, canUpdateOwnFields, createBetterAuthPlugin, isAdmin, isAdminField, isAdminOrSelf, isAuthenticated,
+  isSessionUser, requirePermission,
 } from '../../src/index.js'
-import { warnAboutOpenUsers } from '../../src/plugin/startupChecks.js'
+import { warnAboutOpenRules } from '../../src/plugin/startupChecks.js'
 
 const closed = { create: isAdmin(), update: isAdmin(), delete: isAdmin() }
 const role: Field = { name: 'role', type: 'text', defaultValue: 'user' }
@@ -22,7 +24,7 @@ async function warnings(access: CollectionConfig['access'], fields: Field[] = [r
     ...config,
     plugins: [createBetterAuthPlugin({ createAuth: () => ({}) }), ...plugins],
   })
-  await warnAboutOpenUsers({ config: sanitized, db: { defaultIDType: 'number' } } as never)
+  await warnAboutOpenRules({ config: sanitized, db: { defaultIDType: 'number' } } as never)
   return warn.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('SECURITY')).join()
 }
 
@@ -70,5 +72,78 @@ describe('the warning about an open users collection', () => {
 
   it('leaves collections alone that do not sign in with Better Auth', async () => {
     expect(await warnings(closed, [role], { collections: [{ slug: 'users', auth: true, fields: [] }] })).toBe('')
+  })
+})
+
+describe('the warning about rules that API keys and OAuth tokens pass', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  // What the README taught before 0.40.
+  const byRole: Access = ({ req }) => (req.user as { role?: string } | null)?.role === 'admin'
+  const old = { read: byRole, create: byRole, update: byRole, delete: byRole }
+  const ownOrAdmin: Access = ({ req }) => byRole({ req } as never) || (req.user ? { id: { equals: req.user.id } } : false)
+  const provider = { id: 'oauth-provider', options: {} }
+  const keys = (options: Parameters<typeof apiKey>[0] = {}) => apiKey({ enableSessionForAPIKeys: true, ...options })
+
+  async function tokenWarnings(
+    collections: Record<string, CollectionConfig['access']>,
+    plugins: unknown[] = [provider],
+    roles: { custom?: Config['custom'] } = {}
+  ) {
+    const warn = vi.spyOn(console, 'warn').mockClear().mockImplementation(() => {})
+    const sanitized = await buildConfig({
+      secret: 'secret',
+      telemetry: false,
+      admin: { importMap: { autoGenerate: false } },
+      typescript: { autoGenerate: false },
+      db: sqliteAdapter({ client: { url: ':memory:' } }),
+      collections: Object.entries(collections).map(([slug, access]) => ({
+        slug, access, fields: [role], ...(slug === 'users' && { auth: { disableLocalStrategy: true, strategies: [betterAuthStrategy()] } }),
+      })),
+      ...roles,
+    })
+    await warnAboutOpenRules({ config: sanitized, db: { defaultIDType: 'text' } } as never, { options: { plugins } })
+    return warn.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('without having any permission')).join()
+  }
+
+  it('finds the role check that sites copied from us, and what comes down to it', async () => {
+    const all = await tokenWarnings({ users: old })
+    expect(all).toContain('"users": read, create, update, delete')
+    expect(all).toContain("an admin's OAuth access token can")
+    expect(await tokenWarnings({ users: { ...closed, read: byRole } })).toContain('"users": read\n')
+    expect(await tokenWarnings({ users: { ...closed, read: ownOrAdmin, update: ownOrAdmin } })).toContain('"users": read, update\n')
+    expect(await tokenWarnings({ users: { ...closed, read: isAdmin(), delete: undefined } })).toContain('"users": delete\n')
+  })
+
+  it('looks at the other collections with accounts too, and only those', async () => {
+    const users = { ...closed, read: isAdmin() }
+    expect(await tokenWarnings({ users, sessions: old, posts: old })).toContain('"sessions": read, create, update, delete\n')
+    expect(await tokenWarnings({ users, posts: old })).toBe('')
+  })
+
+  it('says nothing about rules that hold, or that let them in on purpose', async () => {
+    const own: Access = (args) => byRole(args) && isSessionUser(args.req.user)
+    expect(await tokenWarnings({ users: { read: own, create: own, update: own, delete: own } })).toBe('')
+    expect(await tokenWarnings({ users: { ...closed, read: isAdminOrSelf({ allowTokens: true }) } })).toBe('')
+    expect(await tokenWarnings({ users: { ...closed, read: requirePermission('users', 'read') } })).toBe('')
+    expect(await tokenWarnings({ users: { ...closed, read: () => true } })).toBe('')
+  })
+
+  it('tries the role of the people who manage keys', async () => {
+    const editor: Access = ({ req }) => (req.user as { role?: string } | null)?.role === 'chief'
+    expect(await tokenWarnings({ users: { ...closed, read: editor } }, [provider], { custom: { betterAuth: { apiKeyRole: 'chief' } } })).toContain('"users": read')
+  })
+
+  it('is only for sites where a key or token signs someone in', async () => {
+    for (const plugins of [[], [apiKey()], [{ id: 'oauth-provider', options: { disableJwtPlugin: true } }]]) {
+      expect(await tokenWarnings({ users: old }, plugins)).toBe('')
+    }
+    for (const plugin of [
+      keys(), keys({ apiKeyHeaders: 'x-partner-key' }),
+      keys({ customAPIKeyGetter: ({ headers }) => headers?.get('authorization')?.replace('Bearer ', '') ?? null }),
+    ]) {
+      expect(await tokenWarnings({ users: old }, [plugin])).toContain("an admin's API key can")
+    }
+    expect(await tokenWarnings({ users: old }, [provider, keys()])).toContain('OAuth access token or API key')
   })
 })

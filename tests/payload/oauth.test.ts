@@ -3,8 +3,9 @@
  * could do. The whole flow, from consent to requests to Payload's API.
  */
 import { admin as adminPlugin, bearer } from 'better-auth/plugins'
+import type { Access } from 'payload'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { allowSessionOrPermission, getServerSession, hasRole, requirePermission } from '../../src/index.js'
+import { allowSessionOrPermission, getServerSession, hasRole, isAdminOrSelf, requirePermission } from '../../src/index.js'
 import { oauthPlugins, registerApp } from './oauthApp.js'
 import { ORIGIN, startSite, type Browser, type IDType } from './site.js'
 
@@ -23,6 +24,12 @@ describe.each(['serial', 'uuid'] as IDType[])('OAuth access tokens with %s ids',
   const as = (token: string) => ({ authorization: `Bearer ${token}` })
   const stranger = () => site.browser()
   const count = async (collection: string, where = {}) => (await site.payload.count({ collection, where, overrideAccess: true })).totalDocs
+
+  /** What a site does for an app that was registered before it had `clientRegistrationDefaultResources`. */
+  const link = (client_id: string) => {
+    const api = site.payload.betterAuth.api as unknown as { adminLinkClientResource: (args: object) => Promise<unknown> }
+    return api.adminLinkClientResource({ params: { identifier: ORIGIN, client_id }, headers: new Headers({ cookie: admin.cookie }) })
+  }
 
   beforeAll(async () => {
     site = await startSite(idType, {
@@ -136,11 +143,37 @@ describe.each(['serial', 'uuid'] as IDType[])('OAuth access tokens with %s ids',
       collection: 'oauthClients', where: { clientId: { equals: machine.credentials.client_id } },
       data: { clientId: String(adminUser.id), clientCredentialsScopes: ['notes:read'] }, overrideAccess: true,
     })
+    await link(String(adminUser.id))
     const { json } = await stranger().fetch('/auth/oauth2/token', {
       form: { grant_type: 'client_credentials', scope: 'notes:read', resource: ORIGIN, ...machine.credentials, client_id: String(adminUser.id) },
     })
     expect(json).toEqual(expect.objectContaining({ access_token: expect.any(String) }))
     expect((await site.payload.auth({ headers: new Headers(as(json.access_token)) })).user).toBeNull()
+  })
+
+  it('stop with a ban of their owner, and work again when that ends', async () => {
+    const ban = (data: object) => site.payload.update({ collection: 'users', id: memberUser.id, data, overrideAccess: true })
+    const read = async () => (await stranger().fetch('/notes', { headers: as(membersToken) })).status
+    await ban({ banned: true })
+    expect(await read()).toBe(403)
+    expect((await site.payload.auth({ headers: new Headers(as(membersToken)) })).user).toBeNull()
+    await ban({ banned: true, banExpires: new Date(Date.now() - 1e4).toISOString() })
+    expect(await read()).toBe(200)
+    await ban({ banned: false, banExpires: null })
+  })
+
+  it('need the resource of this site, which an older app gets by a link', async () => {
+    const older = await registerApp(admin)
+    const { client_id } = older.credentials
+    await site.payload.betterAuth.$context.then(({ adapter }) => adapter.deleteMany({ model: 'oauthClientResource', where: [{ field: 'clientId', value: client_id }] }))
+    await expect(older.connect(member, ['notes:read'])).rejects.toThrow('invalid_target')
+    await link(client_id)
+    expect((await older.connect(member, ['notes:read'])).access_token).toBeTruthy()
+  })
+
+  it('do not even read their own user, which Payload answers with 403', async () => {
+    for (const token of [reader, membersToken]) expect((await stranger().fetch('/users/me', { headers: as(token) })).status).toBe(403)
+    expect((await member.fetch('/users/me')).json.user.email).toBe(memberUser.email)
   })
 
   it('leave a signed-in session what it was', async () => {
@@ -149,3 +182,18 @@ describe.each(['serial', 'uuid'] as IDType[])('OAuth access tokens with %s ids',
     expect(user).not.toHaveProperty('oauthScopes')
   })
 })
+
+it('warns at startup when a users collection lets every token of an admin in', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const warnings = () => warn.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('SECURITY'))
+  // What the README showed before 0.40.
+  const byRole: Access = ({ req }) => (req.user as { role?: string } | null)?.role === 'admin'
+  const sites = [
+    await startSite('serial', { plugins: oauthPlugins() }),
+    await startSite('serial', { plugins: oauthPlugins(), usersAccess: { read: isAdminOrSelf(), create: byRole, update: byRole, delete: byRole } }),
+  ]
+  await vi.waitFor(() => expect(warnings()).toHaveLength(1))
+  expect(warnings()[0]).toContain('"users": create, update, delete\n')
+  await Promise.all(sites.map((site) => site.payload.destroy()))
+  warn.mockRestore()
+}, 60_000)

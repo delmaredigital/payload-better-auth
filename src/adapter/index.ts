@@ -7,6 +7,7 @@
  * @packageDocumentation
  */
 
+import { APIError } from 'payload'
 import { userTakesRecords } from './deleteUser.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
@@ -395,12 +396,17 @@ export function payloadAdapter({
           return scope.run(() => postgresAtomic({ ...args, transactionID: scope.transactionID }))
         }
 
+        // Payload keeps the reason a rule or hook gave, but not its status.
+        type BulkError = { message: string; isPublic?: boolean }
+        const bulkFailure = ({ isPublic, message }: BulkError) =>
+          isPublic ? new APIError(message, 409, undefined, true) : new Error(message)
+
         // Bulk writes return per-document failures even when the call resolves.
         // An enclosing transaction must roll back all the successful documents too.
-        function bulk<T extends { errors?: { message: string }[] }>(operation: (req?: LocalRequest) => Promise<T>) {
+        function bulk<T extends { errors?: BulkError[] }>(operation: (req?: LocalRequest) => Promise<T>) {
           return local(async req => {
             const result = await operation(req)
-            if (scope && result.errors?.length) throw new Error(result.errors[0].message)
+            if (scope && result.errors?.length) throw bulkFailure(result.errors[0])
             return result
           })
         }
@@ -959,8 +965,10 @@ export function payloadAdapter({
               overrideAccess: true,
             }))
 
-            const deleteErrors = (result as { errors?: { message?: string }[] }).errors
+            const deleteErrors = (result as { errors?: BulkError[] }).errors
             if (deleteErrors && deleteErrors.length > 0) {
+              // Better Auth deletes a user this way. Whoever asked should hear why it was refused.
+              if (userTakesRecords() && deleteErrors[0].isPublic) throw bulkFailure(deleteErrors[0])
               console.error('[payload-adapter] deleteMany partial failure:', {
                 model,
                 failed: deleteErrors.length,

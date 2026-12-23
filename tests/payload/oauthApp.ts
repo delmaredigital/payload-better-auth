@@ -10,7 +10,10 @@ export const SCOPES = ['openid', 'profile', 'email', 'offline_access', 'notes:re
 export const oauthPlugins = () => [
   jwt(),
   oauthProvider({
-    loginPage: '/login', consentPage: '/consent', scopes: SCOPES, resources: [ORIGIN], enforcePerClientResources: false, silenceWarnings: { oauthAuthServerConfig: true, openidConfig: true },
+    loginPage: '/login', consentPage: '/consent', scopes: SCOPES,
+    // As in the docs: apps registered from now on may ask for tokens for this site.
+    resources: [ORIGIN], clientRegistrationDefaultResources: [ORIGIN],
+    silenceWarnings: { oauthAuthServerConfig: true, openidConfig: true },
   }),
 ]
 
