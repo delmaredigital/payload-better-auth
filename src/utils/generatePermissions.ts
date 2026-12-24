@@ -5,20 +5,16 @@
 import type { CollectionConfig } from 'payload'
 import type { PermissionDefinition, ApiKeyPermissionsConfig } from '../types/apiKey.js'
 
-/** Better Auth's own collections. No API key opens them, whatever its permissions say. */
-const AUTH_COLLECTIONS = ['sessions', 'verifications', 'accounts', 'twoFactors', 'apikeys', 'passkeys']
-const DEFAULT_EXCLUDED_COLLECTIONS = [
-  ...AUTH_COLLECTIONS,
-  // The same with `usePlural: false`, and names that sites have given the API key collection
-  ...AUTH_COLLECTIONS.map((slug) => slug.slice(0, -1)),
-  'apiKeys',
-  'api-keys',
-]
+/** Better Auth's tables that no API key opens, whatever its permissions say. */
+export const AUTH_MODELS = ['session', 'verification', 'account', 'twoFactor', 'apikey', 'passkey']
 
-/** Left out unless the site has its own list: Better Auth's collections, Payload's, and those the admin panel hides. */
-function isInternal({ slug, admin }: CollectionConfig): boolean {
-  return DEFAULT_EXCLUDED_COLLECTIONS.includes(slug) || slug.startsWith('payload-') || admin?.hidden === true
-}
+/** What sites call those that set up their collections without `betterAuthCollections()`. */
+const USUAL_SLUGS = ['sessions', 'verifications', 'accounts', 'twoFactors', 'apikeys', 'apiKeys', 'api-keys', 'passkeys']
+
+/** `betterAuthCollections()` notes here which table a collection is, since only it knows the slugs of a site. */
+type Marked = { betterAuthModel?: string } | undefined
+export const markWithModel = (collection: CollectionConfig, betterAuthModel: string): CollectionConfig =>
+  ({ ...collection, custom: { ...collection.custom, betterAuthModel } })
 
 /**
  * Convert slug to human-readable label.
@@ -40,6 +36,14 @@ export function generateCollectionPermissions(
   collections: CollectionConfig[],
   excludeCollections?: string[]
 ): PermissionDefinition[] {
+  const modelOf = ({ custom }: CollectionConfig) => (custom as Marked)?.betterAuthModel
+  const areMarked = collections.some(modelOf)
+  // Left out unless the site has its own list: Better Auth's collections, Payload's, and those the admin panel hides
+  const isInternal = (c: CollectionConfig) =>
+    (areMarked ? AUTH_MODELS.includes(modelOf(c) ?? '') : USUAL_SLUGS.includes(c.slug)) ||
+    c.slug.startsWith('payload-') ||
+    c.admin?.hidden === true
+
   return collections
     .filter((c) => (excludeCollections ? !excludeCollections.includes(c.slug) : !isInternal(c)))
     .map((c) => ({

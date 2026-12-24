@@ -565,6 +565,34 @@ describe('sites that differ', () => {
     }, 60_000)
   })
 
+  it.each([
+    ['the field the plugin adds', {}],
+    ["the site's own field", { usersFields: [{ type: 'row' as const, fields: [{ name: 'twoFactorEnabled', type: 'checkbox' as const, required: true, defaultValue: false }] }] }],
+  ])('lets nobody turn the second factor on or off by saving a user (%s)', async (_, options) => {
+    const site = await start('serial', options)
+    const [admin, member] = [site.browser(), site.browser()]
+    const users = [await admin.signUp('admin'), await member.signUp('member')]
+    const stored = async (id: string) => (await site.payload.findByID({ collection: 'users', id, overrideAccess: true })) as unknown as { name: string; twoFactorEnabled: boolean }
+    const { json: { totpURI } } = await admin.fetch('/auth/two-factor/enable', { body: { password: PASSWORD } })
+    expect((await admin.fetch('/auth/two-factor/verify-totp', { body: { code: totpCode(totpURI) } })).status).toBe(200)
+    expect((await stored(users[0].id)).twoFactorEnabled).toBe(true)
+
+    // A form that was opened before still says `false`. The rest of it is saved.
+    const save = (id: string, body: object) => admin.fetch(`/users/${id}`, { method: 'PATCH', body })
+    expect((await save(users[0].id, { name: 'Renamed', twoFactorEnabled: false })).status).toBe(200)
+    expect(await stored(users[0].id)).toMatchObject({ name: 'Renamed', twoFactorEnabled: true })
+    expect((await save(users[1].id, { twoFactorEnabled: true })).status).toBe(200)
+    expect((await stored(users[1].id)).twoFactorEnabled).toBeFalsy()
+    const next = await site.browser().fetch('/auth/sign-in/email', { body: { email: users[0].email, password: PASSWORD } })
+    expect(next.json.twoFactorRedirect).toBe(true)
+
+    // Better Auth still can, and so can the site's own code
+    expect((await admin.fetch('/auth/two-factor/disable', { body: { password: PASSWORD } })).status).toBe(200)
+    expect((await stored(users[0].id)).twoFactorEnabled).toBe(false)
+    await site.payload.update({ collection: 'users', id: users[1].id, data: { twoFactorEnabled: true } as never, overrideAccess: true })
+    expect((await stored(users[1].id)).twoFactorEnabled).toBe(true)
+  }, 60_000)
+
   it('keeps the generated collections closed where custom rules leave gaps, and to keys always', async () => {
     const site = await start('serial', {
       plugins: [adminPlugin()],

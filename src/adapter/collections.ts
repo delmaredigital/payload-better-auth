@@ -21,6 +21,7 @@ import { getAuthTables } from 'better-auth/db'
 import type { FirstUserAdminOptions } from '../utils/firstUserAdmin.js'
 import { isAdmin, isAdminField, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
 import { isSessionUser } from '../utils/credential.js'
+import { AUTH_MODELS, markWithModel } from '../utils/generatePermissions.js'
 import { checkBeforeDelete, deleteRecordsWithUsers, userRecords, type DeleteUserOptions } from './deleteUser.js'
 import { postgresTransaction } from './transaction.js'
 
@@ -570,7 +571,7 @@ const ADMIN_TEXT: Record<string, { labels?: { singular: string; plural: string }
   twoFactor: {
     labels: { singular: 'Two-Factor Setup', plural: 'Two-Factor Setups' },
     description: 'People who have set up two-factor authentication.',
-    columns: ['user', 'createdAt'],
+    columns: ['user', 'verified', 'createdAt'],
   },
   apikey: { labels: { singular: 'API Key', plural: 'All API Keys' }, columns: ['name', 'start', 'expiresAt', 'lastRequest'] },
   passkey: { columns: ['user', 'name', 'createdAt'] },
@@ -830,18 +831,22 @@ function collectFieldNames(fields: Field[], names: Set<string>): void {
  * `getExistingFieldNames`.
  */
 function withRoleFieldSaveToJWT(fields: Field[], roleField: string): Field[] {
+  return withField(fields, roleField, (field) =>
+    'saveToJWT' in field && field.saveToJWT !== undefined ? field : ({ ...field, saveToJWT: true } as Field)
+  )
+}
+
+/** Change a field of the document itself, also inside rows and tabs. Returns the same array if nothing changed. */
+function withField(fields: Field[], name: string, change: (field: Field) => Field): Field[] {
   let changed = false
   const next = fields.map((field) => {
-    if (
-      'name' in field &&
-      field.name === roleField &&
-      !('saveToJWT' in field && field.saveToJWT !== undefined)
-    ) {
-      changed = true
-      return { ...field, saveToJWT: true }
+    if ('name' in field && field.name === name) {
+      const other = change(field)
+      changed ||= other !== field
+      return other
     }
     if (field.type === 'row' || field.type === 'collapsible') {
-      const inner = withRoleFieldSaveToJWT(field.fields, roleField)
+      const inner = withField(field.fields, name, change)
       if (inner !== field.fields) {
         changed = true
         return { ...field, fields: inner }
@@ -854,7 +859,7 @@ function withRoleFieldSaveToJWT(fields: Field[], roleField: string): Field[] {
         // Named tabs namespace their children under tab.name — a role field
         // there is not `user[roleField]`, so leave it alone.
         if ('name' in tab && tab.name) return tab
-        const inner = withRoleFieldSaveToJWT(tab.fields as Field[], roleField)
+        const inner = withField(tab.fields as Field[], name, change)
         if (inner !== tab.fields) {
           tabsChanged = true
           return { ...tab, fields: inner }
@@ -893,6 +898,20 @@ function notOnOwnRecord(name: string, adminRoles: string[]): FieldAccess {
   }
 }
 
+/**
+ * For what Better Auth and nobody else decides: whether the second factor is on. A user form that
+ * was opened before that changed still sends the old value, and writing it back would let people in
+ * without their code. So saving a user leaves it alone, for administrators too. Code with
+ * `overrideAccess: true`, as Better Auth's own writes, is not asked.
+ */
+function onlyBetterAuth(name: string, adminRoles: string[]): FieldAccess {
+  const ownRecord = notOnOwnRecord(name, adminRoles)
+  return async (args) => {
+    await ownRecord(args)
+    return false
+  }
+}
+
 /** A form sends every field along, unchanged ones too, and dates and empty values in another shape than they are stored. */
 function sameValue(sent: unknown, stored: unknown): boolean {
   const plain = (value: unknown) => {
@@ -902,6 +921,9 @@ function sameValue(sent: unknown, stored: unknown): boolean {
   }
   return JSON.stringify(plain(sent)) === JSON.stringify(plain(stored))
 }
+
+/** Better Auth's name for the user field that says whether to ask for a code. */
+const TWO_FACTOR_FLAG = 'twoFactorEnabled'
 
 /**
  * Augment an existing collection with missing fields from Better Auth schema.
@@ -968,14 +990,15 @@ export function augmentCollectionWithMissingFields(
     } else {
       const saveToJWT = configureSaveToJWT ? getSaveToJWT(modelKey, payloadFieldName, roleField) : undefined
       // Fields managed exclusively by Better Auth should be read-only in the admin UI
-      const readOnlyFields = ['twoFactorEnabled']
-      const isReadOnly = readOnlyFields.includes(payloadFieldName)
+      const isReadOnly = fieldKey === TWO_FACTOR_FLAG
 
       const field: Record<string, unknown> = {
         name: payloadFieldName,
         type: fieldType,
         ...(isReadOnly && { admin: { readOnly: true } }),
-        ...(modelKey === 'user' && fieldDef.input === false && { access: { update: notOnOwnRecord(payloadFieldName, adminRoles) } }),
+        ...(modelKey === 'user' && fieldDef.input === false && {
+          access: { update: (fieldKey === TWO_FACTOR_FLAG ? onlyBetterAuth : notOnOwnRecord)(payloadFieldName, adminRoles) },
+        }),
         ...(saveToJWT !== undefined && { saveToJWT }),
       }
 
@@ -1005,10 +1028,20 @@ export function augmentCollectionWithMissingFields(
 
   // The role field already existing on the consumer's collection means the
   // loop above skipped it; give it the same saveToJWT the generated field gets.
-  const fields =
+  let fields =
     modelKey === 'user' && configureSaveToJWT
       ? withRoleFieldSaveToJWT(collection.fields, roleField)
       : collection.fields
+
+  // The site's own field for the second factor needs the same protection, unless it has a rule
+  const flag = modelKey === 'user' && table.fields[TWO_FACTOR_FLAG]
+  if (flag) {
+    const name = flag.fieldName ?? TWO_FACTOR_FLAG
+    fields = withField(fields, name, (field) => {
+      const { access } = field as { access?: { update?: unknown } }
+      return access?.update ? field : ({ ...field, access: { ...access, update: onlyBetterAuth(name, adminRoles) } } as Field)
+    })
+  }
 
   // Return original if no fields to add and none patched
   if (missingFields.length === 0 && fields === collection.fields) {
@@ -1225,7 +1258,10 @@ export function betterAuthCollections(
     return {
       ...incomingConfig,
       ...(incomingConfig.db && { db: deleteRecordsWithUsers(incomingConfig.db, usersSlug, deleteOptions) }),
-      collections: [...finalCollections, ...generatedCollections],
+      collections: [...finalCollections, ...generatedCollections].map((collection) => {
+        const model = AUTH_MODELS.find((key) => tables[key] && slugOf(tables[key].modelName ?? key) === collection.slug)
+        return model ? markWithModel(collection, model) : collection
+      }),
       // Publish the role field so the main plugin, the login view and the access
       // helpers read the same name at runtime.
       custom: {
