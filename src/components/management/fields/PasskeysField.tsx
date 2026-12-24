@@ -1,6 +1,7 @@
 'use client'
 
 import { useAuth, useDocumentInfo } from '@payloadcms/ui'
+import { Section } from '../../parts/Section.js'
 import { PasskeysManagementClient } from '../PasskeysManagementClient.js'
 
 /**
@@ -23,9 +24,7 @@ export function PasskeysField() {
   // and only returns the logged-in user's own passkeys regardless.
   if (user && String(documentId) !== String(user.id)) {
     return (
-      <div className="field-type">
-        <p className="field-description">Passkeys can only be managed by the account owner.</p>
-      </div>
+      <Section className="" title="Passkeys" state="Only this person can change them, when signed in." />
     )
   }
 

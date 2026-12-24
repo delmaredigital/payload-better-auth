@@ -562,6 +562,26 @@ function extractRelationTarget(
   return usePlural ? pluralize(base) : base
 }
 
+/** What people see in the admin panel for Better Auth's own tables. Others keep the names Payload makes of their slug. */
+const ADMIN_TEXT: Record<string, { labels?: { singular: string; plural: string }; description?: string; columns: string[] }> = {
+  session: { description: 'Where people are signed in. Deleting one signs that device out.', columns: ['user', 'userAgent', 'ipAddress', 'expiresAt'] },
+  account: { description: 'The ways each person can sign in.', columns: ['user', 'providerId', 'createdAt'] },
+  verification: { description: 'Links and codes sent to people that they have not used yet.', columns: ['identifier', 'expiresAt'] },
+  twoFactor: {
+    labels: { singular: 'Two-Factor Setup', plural: 'Two-Factor Setups' },
+    description: 'People who have set up two-factor authentication.',
+    columns: ['user', 'createdAt'],
+  },
+  apikey: { labels: { singular: 'API Key', plural: 'All API Keys' }, columns: ['name', 'start', 'expiresAt', 'lastRequest'] },
+  passkey: { columns: ['user', 'name', 'createdAt'] },
+}
+
+function adminText(modelKey: string, fields: Field[]) {
+  const { labels, description, columns } = ADMIN_TEXT[modelKey] ?? {}
+  const known = columns?.filter((name) => name === 'createdAt' || fields.some((field) => 'name' in field && field.name === name))
+  return { labels, admin: { ...(description && { description }), ...(known && { defaultColumns: known }) } }
+}
+
 function generateCollection(
   modelKey: string,
   table: ReturnType<typeof getAuthTables>[string],
@@ -657,13 +677,15 @@ function generateCollection(
   }
 
   const indexes = buildCompoundIndexes(table, fields)
+  const text = adminText(modelKey, fields)
 
   return {
     slug,
+    ...(text.labels && { labels: text.labels }),
     admin: {
       useAsTitle: titleField ?? 'id',
       group: adminGroup,
-      description: `Auto-generated from Better Auth schema (${modelKey})`,
+      ...text.admin,
     },
     access: refuseTokens(customAccess ? withDefaults(customAccess) : defaultAccess),
     fields,
@@ -941,9 +963,6 @@ export function augmentCollectionWithMissingFields(
         relationTo,
         required: fieldDef.required ?? false,
         index: true,
-        admin: {
-          description: `Auto-added by Better Auth (${fieldKey})`,
-        },
         ...(saveToJWT !== undefined && { saveToJWT }),
       } as Field)
     } else {
@@ -955,10 +974,7 @@ export function augmentCollectionWithMissingFields(
       const field: Record<string, unknown> = {
         name: payloadFieldName,
         type: fieldType,
-        admin: {
-          description: `Auto-added by Better Auth (${fieldKey})`,
-          ...(isReadOnly && { readOnly: true }),
-        },
+        ...(isReadOnly && { admin: { readOnly: true } }),
         ...(modelKey === 'user' && fieldDef.input === false && { access: { update: notOnOwnRecord(payloadFieldName, adminRoles) } }),
         ...(saveToJWT !== undefined && { saveToJWT }),
       }

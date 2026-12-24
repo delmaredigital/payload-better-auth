@@ -1,13 +1,14 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useId, useRef } from 'react'
 import { Button, Banner } from '@payloadcms/ui'
-import { PlusIcon } from '@payloadcms/ui/icons/Plus'
-import { XIcon } from '@payloadcms/ui/icons/X'
 import { createAuthClient } from 'better-auth/react'
 import { twoFactorClient } from 'better-auth/client/plugins'
 import { useAuthClientBaseURL } from '../useAuthMountPath.js'
-import { bannerDanger, buttonDanger, buttonSmall, color, font, radius, space } from '../theme.js'
+import { useDeleteDialog } from '../parts/DeleteDialog.js'
+import { ListPlaceholder } from '../parts/ListPlaceholder.js'
+import { Section } from '../parts/Section.js'
+import { bannerDanger, buttonSmall, color, font, radius, space } from '../theme.js'
 
 type PasskeyItem = {
   id: string
@@ -36,11 +37,10 @@ export function PasskeysManagementClient({
   const [passkeys, setPasskeys] = useState<PasskeyItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
   const [registering, setRegistering] = useState(false)
-  const [deleting, setDeleting] = useState<string | null>(null)
   const [showRegisterForm, setShowRegisterForm] = useState(false)
   const [passkeyName, setPasskeyName] = useState('')
+  const id = useId()
 
   const authBaseURL = useAuthClientBaseURL()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -90,7 +90,6 @@ export function PasskeysManagementClient({
   async function handleRegister() {
     setRegistering(true)
     setError(null)
-    setSuccess(null)
 
     try {
       const client = await getClient()
@@ -99,119 +98,99 @@ export function PasskeysManagementClient({
       })
 
       if (result.error) {
-        setError(result.error.message ?? 'Failed to register passkey')
+        setError(result.error.message ?? 'Failed to add the passkey')
       } else {
-        setSuccess('Passkey registered successfully!')
         setShowRegisterForm(false)
         setPasskeyName('')
         fetchPasskeys()
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'NotAllowedError') {
-        setError('Passkey registration was cancelled or not allowed')
+        setError('The passkey was not added: it was cancelled or not allowed')
       } else if (err instanceof Error && err.name === 'InvalidStateError') {
-        setError('This passkey is already registered')
+        setError('This device already has a passkey for your account')
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to register passkey')
+        setError(err instanceof Error ? err.message : 'Failed to add the passkey')
       }
     } finally {
       setRegistering(false)
     }
   }
 
-  async function handleDelete(passkeyId: string) {
-    if (!confirm('Are you sure you want to delete this passkey?')) {
-      return
-    }
-
-    setDeleting(passkeyId)
-    setError(null)
-    setSuccess(null)
-
-    try {
-      const client = await getClient()
-      const result = await client.passkey.deletePasskey({ id: passkeyId })
-
-      if (result.error) {
-        setError(result.error.message ?? 'Failed to delete passkey')
-      } else {
-        setPasskeys((prev) => prev.filter((p) => p.id !== passkeyId))
-        setSuccess('Passkey deleted successfully')
+  const { ask: askToDelete, dialog: deleteDialog } = useDeleteDialog<PasskeyItem>({
+    fallbackName: 'this passkey',
+    body: "You can't sign in with it anymore. The device or password manager may still show it.",
+    onDelete: async (passkey) => {
+      setError(null)
+      try {
+        const client = await getClient()
+        const result = await client.passkey.deletePasskey({ id: passkey.id })
+        if (result.error) {
+          setError(result.error.message ?? 'Failed to delete passkey')
+        } else {
+          setPasskeys((prev) => prev.filter((p) => p.id !== passkey.id))
+        }
+      } catch {
+        setError('Failed to delete passkey')
       }
-    } catch {
-      setError('Failed to delete passkey')
-    } finally {
-      setDeleting(null)
-    }
-  }
+    },
+  })
 
-  function formatDate(date?: Date | string | null) {
-    if (!date) return 'Never'
-    const d = date instanceof Date ? date : new Date(date)
-    return d.toLocaleString()
+  function formatDate(date: Date | string) {
+    return new Date(date).toLocaleDateString(undefined, { dateStyle: 'medium' })
   }
 
   return (
-    <div className="field-type passkeys-management">
-      {error && <Banner type={bannerDanger}>{error}</Banner>}
-      {success && <Banner type="success">{success}</Banner>}
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: space() }}>
-        <p className="field-description" style={{ margin: 0 }}>
-          Passkeys provide secure, passwordless sign-in using your device&apos;s biometrics or security keys.
-        </p>
-        {!showRegisterForm && (
-          <Button
-            buttonStyle="secondary"
-            size={buttonSmall}
-            icon={<PlusIcon />}
-            onClick={() => setShowRegisterForm(true)}
-          >
+    <Section
+      className="passkeys-management"
+      title={title}
+      state="Sign in with your fingerprint, face or a security key instead of a password."
+      action={
+        !showRegisterForm && (
+          <Button buttonStyle="secondary" size={buttonSmall} margin={false} onClick={() => setShowRegisterForm(true)}>
             Add Passkey
           </Button>
-        )}
-      </div>
+        )
+      }
+    >
+      {error && <Banner type={bannerDanger}>{error}</Banner>}
 
       {showRegisterForm && (
-        <div style={{ marginBottom: space() }}>
-          <div style={{ marginBottom: space() }}>
-            <label className="field-label" style={{ marginBottom: space(0.5), display: 'block' }}>
-              Name (optional)
-            </label>
-            <input
-              type="text"
-              value={passkeyName}
-              onChange={(e) => setPasskeyName(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleRegister() } }}
-              placeholder="e.g., MacBook Pro, iPhone"
-              style={{
-                width: '100%',
-                padding: space(),
-                background: color.inputBg,
-                border: `1px solid ${color.inputBorderField}`,
-                borderRadius: radius.small,
-                color: color.text,
-                fontSize: font.body,
-                boxSizing: 'border-box',
-              }}
-            />
-            <p className="field-description" style={{ marginTop: space(0.25) }}>
-              Your browser will prompt you to use your device&apos;s biometrics or security key.
-            </p>
-          </div>
+        <div style={{ maxWidth: '400px', marginBottom: space() }}>
+          <label htmlFor={`${id}name`} style={{ display: 'block', marginBottom: space(0.25), color: color.text }}>
+            Name of the device (optional)
+          </label>
+          <input
+            id={`${id}name`}
+            type="text"
+            autoFocus
+            value={passkeyName}
+            onChange={(e) => setPasskeyName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleRegister() } }}
+            style={{
+              width: '100%',
+              padding: space(0.5),
+              marginBottom: space(0.5),
+              background: color.inputBg,
+              border: `1px solid ${color.inputBorderField}`,
+              borderRadius: radius.small,
+              color: color.text,
+              fontSize: font.body,
+              boxSizing: 'border-box',
+            }}
+          />
           <div style={{ display: 'flex', gap: space(0.5) }}>
-            <Button
-              buttonStyle="primary"
-              size={buttonSmall}
-              onClick={handleRegister}
-              disabled={registering}
-            >
-              {registering ? 'Registering...' : 'Register Passkey'}
+            <Button buttonStyle="primary" size={buttonSmall} margin={false} onClick={handleRegister} disabled={registering}>
+              {registering ? 'Adding...' : 'Add Passkey'}
             </Button>
             <Button
               buttonStyle="secondary"
               size={buttonSmall}
-              onClick={() => setShowRegisterForm(false)}
+              margin={false}
+              onClick={() => {
+                setShowRegisterForm(false)
+                setError(null)
+              }}
             >
               Cancel
             </Button>
@@ -219,11 +198,7 @@ export function PasskeysManagementClient({
         </div>
       )}
 
-      {loading ? (
-        <p className="field-description">Loading passkeys...</p>
-      ) : passkeys.length === 0 ? (
-        <p className="field-description">No passkeys registered.</p>
-      ) : (
+      {passkeys.length > 0 ? (
         <div
           style={{
             border: `1px solid ${color.borderField}`,
@@ -238,37 +213,36 @@ export function PasskeysManagementClient({
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                padding: space(),
-                borderBottom:
-                  index < passkeys.length - 1
-                    ? `1px solid ${color.borderField}`
-                    : 'none',
+                gap: space(),
+                padding: space(0.75),
+                borderTop: index > 0 ? `1px solid ${color.borderField}` : 'none',
               }}
             >
-              <div>
-                <div style={{ color: color.text, fontWeight: 500 }}>
+              <div style={{ minWidth: 0, color: color.textMuted[600] }}>
+                <div style={{ color: color.text, fontSize: font.base, fontWeight: 500, overflowWrap: 'anywhere' }}>
                   {pk.name || 'Passkey'}
                 </div>
-                <p className="field-description" style={{ margin: `${space(0.25)} 0 0 0` }}>
-                  Created: {formatDate(pk.createdAt)}
-                  {pk.lastUsedAt && ` | Last used: ${formatDate(pk.lastUsedAt)}`}
-                </p>
+                Added {formatDate(pk.createdAt)}
+                {pk.lastUsedAt && ` • Last used ${formatDate(pk.lastUsedAt)}`}
               </div>
 
               <Button
-                buttonStyle={buttonDanger}
+                buttonStyle="secondary"
                 size={buttonSmall}
-                icon={<XIcon />}
-                onClick={() => handleDelete(pk.id)}
-                disabled={deleting === pk.id}
+                margin={false}
+                aria-label={`Delete ${pk.name || 'passkey'}`}
+                onClick={() => askToDelete(pk)}
               >
-                {deleting === pk.id ? 'Deleting...' : 'Delete'}
+                Delete
               </Button>
             </div>
           ))}
         </div>
+      ) : (
+        loading && <ListPlaceholder label="Loading passkeys" />
       )}
-    </div>
+      {deleteDialog}
+    </Section>
   )
 }
 

@@ -1,6 +1,7 @@
 'use client'
 
 import { useAuth, useDocumentInfo } from '@payloadcms/ui'
+import { Section } from '../../parts/Section.js'
 import { useCallback } from 'react'
 import type { RouterProps } from '../../navigation.js'
 import { TwoFactorManagementClient } from '../TwoFactorManagementClient.js'
@@ -35,9 +36,7 @@ export function TwoFactorFieldBase({ router }: RouterProps) {
   // and only operates on the logged-in user's own 2FA regardless.
   if (user && String(documentId) !== String(user.id)) {
     return (
-      <div className="field-type">
-        <p className="field-description">Two-factor authentication can only be managed by the account owner.</p>
-      </div>
+      <Section className="" title="Two-Factor Authentication" state="Only this person can change it, when signed in." />
     )
   }
 

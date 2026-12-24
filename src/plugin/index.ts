@@ -5,6 +5,7 @@
  */
 
 import type {
+  Condition,
   Plugin,
   AuthStrategy,
   AuthStrategyFunctionArgs,
@@ -302,12 +303,12 @@ type AuthApi = {
   }>
 }
 
-/**
 /** `message` and `code` are what Better Auth's client reads. `error` is what this endpoint sent before. */
 function keyCreationError(status: number, message: string, code?: string): Response {
   return Response.json({ message, ...(code && { code }), error: message }, { status })
 }
 
+/**
  * Handle API key creation server-side.
  * Passes permissions directly from the client to Better Auth's server API.
  *
@@ -751,6 +752,8 @@ function injectAdminComponents(
   } as Config
 }
 
+const notOnOwnPage: Condition = (data, _siblingData, { user }) => !user || String(data?.id) !== String(user.id)
+
 /**
  * Injects management UI components into the Payload config based on enabled plugins.
  *
@@ -848,10 +851,13 @@ function injectManagementComponents(
 
     if (!isAuthCollection || securityFields.length === 0) return collection
 
-    return {
-      ...collection,
-      fields: [...(collection.fields ?? []), ...securityFields],
-    }
+    // On their own page the switch above says whether it is on, so the field would say it twice
+    const fields = (collection.fields ?? []).map((field) => {
+      const isRepeated = enabledPlugins.hasTwoFactor && 'name' in field && field.name === 'twoFactorEnabled' && !field.admin?.condition
+      return isRepeated ? ({ ...field, admin: { ...field.admin, condition: notOnOwnPage } } as typeof field) : field
+    })
+
+    return { ...collection, fields: [...fields, ...securityFields] }
   })
 
   return {

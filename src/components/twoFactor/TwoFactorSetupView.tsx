@@ -5,6 +5,7 @@ import { useConfig } from '@payloadcms/ui'
 import { QRCodeSVG } from 'qrcode.react'
 import { useAuthMountPath } from '../useAuthMountPath.js'
 import { extractTotpSecret } from '../../utils/totp.js'
+import { BackupCodes } from '../parts/BackupCodes.js'
 import { color, font, radius, space } from '../theme.js'
 
 export type TwoFactorSetupViewProps = {
@@ -56,7 +57,6 @@ export function TwoFactorSetupView({
   const [verificationCode, setVerificationCode] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
 
   // Better Auth's /two-factor/enable requires the account password (unless the
   // account is passwordless and `allowPasswordless` is set), so credential
@@ -148,32 +148,6 @@ export function TwoFactorSetupView({
   function handleBackupContinue() {
     setStep('complete')
     onSetupComplete?.()
-  }
-
-  async function handleCopyCodes() {
-    try {
-      await navigator.clipboard.writeText(backupCodes.join('\n'))
-      setCopyStatus('copied')
-      setTimeout(() => setCopyStatus('idle'), 2000)
-    } catch {
-      // Clipboard permission denied — tell the user instead of failing silently.
-      setCopyStatus('failed')
-    }
-  }
-
-  function handleDownloadCodes() {
-    const blob = new Blob([`${backupCodes.join('\n')}\n`], { type: 'text/plain' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'backup-codes.txt'
-    // Firefox only honours a click on an anchor that's in the document, and
-    // revoking the URL in the same tick can cancel the download that click
-    // just started — so attach, click, then clean up once it's under way.
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    setTimeout(() => URL.revokeObjectURL(url), 0)
   }
 
   // Password confirmation state
@@ -534,79 +508,7 @@ export function TwoFactorSetupView({
             Store these codes safely. You can use them to access your account if you lose your authenticator.
           </p>
 
-          <div
-            style={{
-              background: color.surfaceRaised[100],
-              padding: space(),
-              borderRadius: radius.small,
-              marginBottom: space(1.5),
-              fontFamily: 'monospace',
-              fontSize: font.small,
-            }}
-          >
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(2, 1fr)',
-                gap: space(0.5),
-              }}
-            >
-              {backupCodes.map((code, index) => (
-                <div
-                  key={index}
-                  style={{
-                    color: color.text,
-                    padding: space(0.25),
-                  }}
-                >
-                  {code}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              gap: space(0.5),
-              marginBottom: space(),
-            }}
-          >
-            <button
-              onClick={() => void handleCopyCodes()}
-              style={{
-                flex: 1,
-                padding: space(0.5),
-                background: color.surfaceRaised[150],
-                border: 'none',
-                borderRadius: radius.small,
-                color: color.text,
-                fontSize: font.small,
-                cursor: 'pointer',
-              }}
-            >
-              {copyStatus === 'copied'
-                ? 'Copied!'
-                : copyStatus === 'failed'
-                  ? 'Copy failed — select the codes manually'
-                  : 'Copy to Clipboard'}
-            </button>
-            <button
-              onClick={handleDownloadCodes}
-              style={{
-                flex: 1,
-                padding: space(0.5),
-                background: color.surfaceRaised[150],
-                border: 'none',
-                borderRadius: radius.small,
-                color: color.text,
-                fontSize: font.small,
-                cursor: 'pointer',
-              }}
-            >
-              Download
-            </button>
-          </div>
+          <BackupCodes codes={backupCodes} />
 
           <button
             onClick={handleBackupContinue}

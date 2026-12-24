@@ -1,15 +1,30 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useId, type CSSProperties } from 'react'
 import { Button, Banner } from '@payloadcms/ui'
-import { CopyIcon } from '@payloadcms/ui/icons/Copy'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   createPayloadAuthClient,
 } from '../../exports/client.js'
 import { useAuthClientBaseURL } from '../useAuthMountPath.js'
 import { extractTotpSecret } from '../../utils/totp.js'
-import { bannerDanger, bannerInfo, buttonDanger, buttonSmall, color, font, radius, space } from '../theme.js'
+import { BackupCodes } from '../parts/BackupCodes.js'
+import { Section } from '../parts/Section.js'
+import { bannerDanger, buttonSmall, color, font, radius, space } from '../theme.js'
+
+const inputStyle: CSSProperties = {
+  display: 'block',
+  width: '100%',
+  padding: space(0.5),
+  marginBottom: space(0.5),
+  background: color.inputBg,
+  border: `1px solid ${color.inputBorderField}`,
+  borderRadius: radius.small,
+  color: color.text,
+  fontSize: font.body,
+  boxSizing: 'border-box',
+}
+const labelStyle: CSSProperties = { display: 'block', marginBottom: space(0.25), color: color.text }
 
 export type TwoFactorManagementClientProps = {
   /** Optional pre-configured auth client */
@@ -41,6 +56,7 @@ export function TwoFactorManagementClient({
   const [password, setPassword] = useState('')
   const [passwordAction, setPasswordAction] = useState<'enable' | 'disable'>('enable')
   const [actionLoading, setActionLoading] = useState(false)
+  const id = useId()
 
   // Full mount URL (origin + routes.api + authBasePath) so the client works
   // when Payload's API route isn't '/api'. createPayloadAuthClient keeps its
@@ -153,9 +169,6 @@ export function TwoFactorManagementClient({
   }
 
   function handleDisableClick() {
-    if (!confirm('Are you sure you want to disable two-factor authentication?')) {
-      return
-    }
     // Better Auth's /two-factor/disable requires the account password.
     // Prompt for it instead of sending an empty string (which fails with
     // "Invalid password" before the real password is ever checked).
@@ -188,89 +201,91 @@ export function TwoFactorManagementClient({
     }
   }
 
+  /** Back to the start. Nothing is turned on before a code is verified. */
+  function handleCancel() {
+    setStep('status')
+    setError(null)
+    setPassword('')
+    setVerificationCode('')
+    setTotpUri(null)
+    setSecret(null)
+    setBackupCodes([])
+  }
+
   function handleBackupContinue() {
     setIsEnabled(true)
     setStep('status')
     onComplete?.()
   }
 
-  if (loading) {
-    return <p className="field-description">Loading...</p>
-  }
+  const cancelButton = (
+    <Button buttonStyle="secondary" size={buttonSmall} margin={false} onClick={handleCancel}>
+      Cancel
+    </Button>
+  )
+  const buttons: CSSProperties = { display: 'flex', gap: space(0.5) }
 
   return (
-    <div className="field-type two-factor-management">
+    <Section
+      className="two-factor-management"
+      title={title}
+      state={loading ? '' : isEnabled || step === 'backup' ? 'On' : 'Off'}
+      action={
+        step === 'status' && !loading && (
+          <Button
+            buttonStyle="secondary"
+            size={buttonSmall}
+            margin={false}
+            onClick={isEnabled ? handleDisableClick : handleEnableClick}
+          >
+            {isEnabled ? 'Turn Off' : 'Turn On'}
+          </Button>
+        )
+      }
+    >
       {error && (
         <Banner type={bannerDanger}>{error}</Banner>
       )}
 
-      {step === 'status' && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <p className="field-description" style={{ margin: 0 }}>
-            {isEnabled ? 'Two-factor authentication is enabled.' : 'Two-factor authentication is not enabled.'}
-          </p>
-          <Button
-            buttonStyle={isEnabled ? buttonDanger : 'secondary'}
-            size={buttonSmall}
-            onClick={isEnabled ? handleDisableClick : handleEnableClick}
-            disabled={actionLoading}
-          >
-            {actionLoading ? 'Loading...' : isEnabled ? 'Disable' : 'Enable'}
-          </Button>
-        </div>
-      )}
-
       {step === 'password' && (
-        <div>
-          <p className="field-description">
-            Enter your password to {passwordAction === 'disable' ? 'disable' : 'enable'} two-factor authentication.
-          </p>
+        <div style={{ maxWidth: '400px' }}>
+          <label htmlFor={`${id}password`} style={labelStyle}>
+            Your password, to turn it {passwordAction === 'disable' ? 'off' : 'on'}
+          </label>
           <input
+            id={`${id}password`}
             type="password"
+            autoComplete="current-password"
+            autoFocus
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && password) { e.preventDefault(); handlePasswordContinue() } }}
-            placeholder="Enter your password"
-            className="field-type__wrap"
-            style={{
-              width: '100%',
-              padding: space(),
-              background: color.inputBg,
-              border: `1px solid ${color.inputBorderField}`,
-              borderRadius: radius.small,
-              color: color.text,
-              fontSize: font.body,
-              marginBottom: space(),
-              boxSizing: 'border-box',
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter') return
+              e.preventDefault()
+              if (password) handlePasswordContinue()
             }}
+            style={inputStyle}
           />
-          <div style={{ display: 'flex', gap: space(0.5) }}>
+          <div style={buttons}>
             <Button
               buttonStyle="primary"
               size={buttonSmall}
+              margin={false}
               onClick={handlePasswordContinue}
               disabled={actionLoading || !password}
             >
-              {actionLoading
-                ? passwordAction === 'disable' ? 'Disabling...' : 'Enabling...'
-                : 'Continue'}
+              {passwordAction === 'disable'
+                ? actionLoading ? 'Turning off...' : 'Turn Off'
+                : actionLoading ? 'Checking...' : 'Continue'}
             </Button>
-            <Button
-              buttonStyle="secondary"
-              size={buttonSmall}
-              onClick={() => setStep('status')}
-            >
-              Cancel
-            </Button>
+            {cancelButton}
           </div>
         </div>
       )}
 
       {step === 'setup' && totpUri && (
-        <div style={{ textAlign: 'center' }}>
-          <p className="field-description">
-            Scan this QR code with your authenticator app:
-          </p>
+        <div style={{ maxWidth: '400px' }}>
+          <p style={{ margin: `0 0 ${space(0.5)}`, color: color.text }}>Scan this with your authenticator app:</p>
 
           {/*
             QR rendered client-side as inline SVG. The TOTP URI contains the
@@ -282,129 +297,65 @@ export function TwoFactorManagementClient({
             marginSize={2}
             title="QR code for authenticator app"
             style={{
+              display: 'block',
               border: `1px solid ${color.borderField}`,
               borderRadius: radius.small,
-              marginBottom: space(),
+              marginBottom: space(0.5),
             }}
           />
 
           {secret && (
-            <div style={{ marginBottom: space(1.5) }}>
-              <p className="field-description" style={{ marginBottom: space(0.5) }}>
-                Or enter manually:
-              </p>
-              <code
-                style={{
-                  display: 'inline-block',
-                  padding: space(0.5),
-                  background: color.surfaceRaised[100],
-                  borderRadius: radius.small,
-                  fontFamily: 'monospace',
-                  fontSize: font.body,
-                  color: color.text,
-                }}
-              >
-                {secret}
-              </code>
-            </div>
+            <p style={{ margin: `0 0 ${space()}`, color: color.text }}>
+              Or type this code into the app:{' '}
+              <code style={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{secret}</code>
+            </p>
           )}
 
-          <div>
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              value={verificationCode}
-              onChange={(e) =>
-                setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-              }
-              onKeyDown={(e) => { if (e.key === 'Enter' && verificationCode.length === 6) { e.preventDefault(); handleVerify() } }}
-              placeholder="000000"
-              style={{
-                width: '200px',
-                padding: space(),
-                background: color.inputBg,
-                border: `1px solid ${color.inputBorderField}`,
-                borderRadius: radius.small,
-                color: color.text,
-                fontSize: '1.5rem',
-                fontFamily: 'monospace',
-                textAlign: 'center',
-                letterSpacing: '0.5em',
-                marginBottom: space(),
-                boxSizing: 'border-box',
-              }}
-            />
-            <br />
+          <label htmlFor={`${id}code`} style={labelStyle}>The 6-digit code that the app shows</label>
+          <input
+            id={`${id}code`}
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            pattern="[0-9]*"
+            value={verificationCode}
+            onChange={(e) =>
+              setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+            }
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter') return
+              e.preventDefault()
+              if (verificationCode.length === 6) void handleVerify()
+            }}
+            style={{ ...inputStyle, fontFamily: 'monospace', letterSpacing: '0.3em' }}
+          />
+          <div style={buttons}>
             <Button
               buttonStyle="primary"
               size={buttonSmall}
+              margin={false}
               onClick={handleVerify}
               disabled={actionLoading || verificationCode.length !== 6}
             >
-              {actionLoading ? 'Verifying...' : 'Verify'}
+              {actionLoading ? 'Verifying...' : 'Turn On'}
             </Button>
+            {cancelButton}
           </div>
         </div>
       )}
 
       {step === 'backup' && (
-        <div>
-          <Banner type={bannerInfo}>
-            Save these backup codes in a safe place. You can use them to sign in if you lose access to your authenticator app.
-          </Banner>
-
-          <div
-            style={{
-              background: color.surfaceRaised[100],
-              padding: space(),
-              borderRadius: radius.small,
-              marginTop: space(),
-              marginBottom: space(),
-              fontFamily: 'monospace',
-            }}
-          >
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(2, 1fr)',
-                gap: space(0.5),
-              }}
-            >
-              {backupCodes.map((code, index) => (
-                <div
-                  key={index}
-                  style={{
-                    color: color.text,
-                    padding: space(0.25),
-                  }}
-                >
-                  {code}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: space(0.5) }}>
-            <Button
-              buttonStyle="secondary"
-              size={buttonSmall}
-              icon={<CopyIcon />}
-              onClick={() => navigator.clipboard.writeText(backupCodes.join('\n'))}
-            >
-              Copy to Clipboard
-            </Button>
-            <Button
-              buttonStyle="primary"
-              size={buttonSmall}
-              onClick={handleBackupContinue}
-            >
-              I've Saved My Codes
-            </Button>
-          </div>
+        <div style={{ maxWidth: '400px' }}>
+          <p style={{ margin: `0 0 ${space(0.5)}`, color: color.text }}>
+            Save these backup codes. Each signs you in once if you lose your authenticator app.
+          </p>
+          <BackupCodes codes={backupCodes} />
+          <Button buttonStyle="primary" size={buttonSmall} margin={false} onClick={handleBackupContinue}>
+            I&apos;ve Saved My Codes
+          </Button>
         </div>
       )}
-    </div>
+    </Section>
   )
 }
 
