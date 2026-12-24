@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const modal = vi.hoisted(() => ({ open: vi.fn() }))
@@ -132,45 +132,192 @@ it('groups permissions without losing any, also those of keys made elsewhere', (
 })
 
 describe('two-factor authentication on the page of a user', () => {
-  function open(twoFactorEnabled: boolean) {
+  /** What the server has. `enable` turns it on at once with Better Auth's `skipVerificationOnEnable`. */
+  function open({ on = false, skipVerification = false, id = String(Math.random()) } = {}) {
+    const server = { on }
+    const answer = async (change: () => void, data: object = {}) => { change(); return { data, error: null as any } }
     const twoFactor = {
-      enable: ok({ method: 'totp', totpURI: 'otpauth://totp/x?secret=ABC234', backupCodes: ['one-1', 'two-2'] }),
-      disable: ok({}),
-      verifyTotp: ok({}),
+      enable: vi.fn(async (_: object) => answer(() => { if (skipVerification) server.on = true }, { method: 'totp', totpURI: 'otpauth://totp/x?secret=ABC234', backupCodes: ['one-1', 'two-2'] })),
+      disable: vi.fn(async (_: object) => answer(() => { server.on = false })),
+      verifyTotp: vi.fn(async (_: object) => answer(() => { server.on = true })),
     }
-    const onComplete = vi.fn()
-    render(<TwoFactorManagementClient authClient={{ getSession: ok({ user: { twoFactorEnabled } }), twoFactor }} onComplete={onComplete} />)
-    return { twoFactor, onComplete, user: userEvent.setup() }
+    const authClient = { getSession: vi.fn(async (_?: object) => ({ data: { user: { id, twoFactorEnabled: server.on } }, error: null })), twoFactor }
+    const [onComplete, onEnabled] = [vi.fn(), vi.fn()]
+    const page = () => render(<TwoFactorManagementClient authClient={authClient} onComplete={onComplete} onEnabled={onEnabled} />)
+    const view = page()
+    return { ...view, page, server, authClient, twoFactor, onComplete, onEnabled, user: userEvent.setup() }
   }
-
-  it('has a heading, and can be left before it is turned on', async () => {
-    const { twoFactor, onComplete, user } = open(false)
-    expect(screen.getByRole('region', { name: 'Two-Factor Authentication' })).toBeInTheDocument()
+  type View = ReturnType<typeof open>
+  const toCode = async ({ user }: View) => {
     await user.click(await screen.findByRole('button', { name: 'Turn On' }))
     await user.type(screen.getByLabelText(/your password/i), 'pw{Enter}')
-    expect(await screen.findByLabelText(/6-digit code/)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.getByText('Off')).toBeInTheDocument()
+    return screen.findByLabelText(/6-digit code/)
+  }
+  /** Holds the next answer back until it is let go. */
+  const hold = (call: { getMockImplementation: () => any; mockImplementationOnce: (fn: any) => unknown }) => {
+    const original = call.getMockImplementation()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    call.mockImplementationOnce(async (...args: unknown[]) => { const result = await original(...args); await gate; return result })
+    return async () => act(async () => { release(); await new Promise((resolve) => setTimeout(resolve)) })
+  }
+  const cancel = () => screen.queryByRole('button', { name: 'Cancel' })
 
-    await user.click(screen.getByRole('button', { name: 'Turn On' }))
-    await user.type(screen.getByLabelText(/your password/i), 'pw{Enter}')
-    await user.type(await screen.findByLabelText(/6-digit code/), '123456')
-    await user.click(screen.getByRole('button', { name: 'Turn On' }))
-    expect(twoFactor.verifyTotp).toHaveBeenCalledWith({ code: '123456' })
+  it('has a heading, and can be left before it is turned on', async () => {
+    const view = open()
+    expect(screen.getByRole('region', { name: 'Two-Factor Authentication' })).toBeInTheDocument()
+    await toCode(view)
+    await view.user.click(cancel()!)
+    expect(await screen.findByText('Off')).toBeInTheDocument()
+
+    await view.user.type(await toCode(view), '123456')
+    await view.user.click(screen.getByRole('button', { name: 'Turn On' }))
+    expect(view.twoFactor.verifyTotp).toHaveBeenCalledWith({ code: '123456' })
     expect(await screen.findByText('two-2')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: "I've Saved My Codes" }))
     expect(screen.getByText('On')).toBeInTheDocument()
-    expect(onComplete).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument()
+    // The form around it has to hear of it now, and only it: whoever closes this on `onComplete` still needs the codes
+    expect(view.onEnabled).toHaveBeenCalledTimes(1)
+    expect(view.onComplete).not.toHaveBeenCalled()
+    await view.user.click(screen.getByRole('button', { name: "I've Saved My Codes" }))
+    expect(view.onComplete).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('two-2')).toBeNull()
   })
 
   it('is turned off with the password, without another question', async () => {
-    const { twoFactor, user } = open(true)
+    const { twoFactor, user } = open({ on: true })
     await user.click(await screen.findByRole('button', { name: 'Turn Off' }))
     await user.type(screen.getByLabelText(/your password/i), 'pw')
     await user.click(screen.getByRole('button', { name: 'Turn Off' }))
     expect(twoFactor.disable).toHaveBeenCalledWith({ password: 'pw' })
     expect(await screen.findByText('Off')).toBeInTheDocument()
+  })
+
+  it('cannot be left while the code is on its way, and shows the codes when the answer comes late', async () => {
+    const view = open()
+    const input = await toCode(view)
+    const release = hold(view.twoFactor.verifyTotp)
+    await view.user.type(input, '123456{Enter}')
+    expect(cancel()).toBeDisabled()
+    await view.user.click(cancel()!)
+    await release()
+    expect(screen.getByText('one-1')).toBeInTheDocument()
+    expect(screen.getByText('two-2')).toBeInTheDocument()
+  })
+
+  it('cannot be left while the password is checked or it is turned off either', async () => {
+    const view = open()
+    await view.user.click(await screen.findByRole('button', { name: 'Turn On' }))
+    let release = hold(view.twoFactor.enable)
+    await view.user.type(screen.getByLabelText(/your password/i), 'pw{Enter}')
+    expect(cancel()).toBeDisabled()
+    await release()
+    await view.user.type(await screen.findByLabelText(/6-digit code/), '123456{Enter}')
+    await view.user.click(await screen.findByRole('button', { name: "I've Saved My Codes" }))
+    await view.user.click(screen.getByRole('button', { name: 'Turn Off' }))
+    release = hold(view.twoFactor.disable)
+    await view.user.type(screen.getByLabelText(/your password/i), 'pw{Enter}')
+    expect(cancel()).toBeDisabled()
+    await release()
+    expect(screen.getByText('Off')).toBeInTheDocument()
+  })
+
+  it('sends everything once, however often it is pressed', async () => {
+    const view = open()
+    await view.user.click(await screen.findByRole('button', { name: 'Turn On' }))
+    const password = screen.getByLabelText(/your password/i)
+    const enterTwice = (input: Element) => act(() => {
+      for (let i = 0; i < 2; i++) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    fireEvent.change(password, { target: { value: 'pw' } })
+    enterTwice(password)
+    const code = await screen.findByLabelText(/6-digit code/)
+    expect(view.twoFactor.enable).toHaveBeenCalledTimes(1)
+    fireEvent.change(code, { target: { value: '123456' } })
+    enterTwice(code)
+    expect(await screen.findByText('two-2')).toBeInTheDocument()
+    expect(view.twoFactor.verifyTotp).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows the codes when only the answer got lost', async () => {
+    const view = open()
+    const input = await toCode(view)
+    view.twoFactor.verifyTotp.mockImplementationOnce(async () => { view.server.on = true; throw new TypeError('Failed to fetch') })
+    await view.user.type(input, '123456{Enter}')
+    expect(await screen.findByText('two-2')).toBeInTheDocument()
+  })
+
+  it('shows them again when people come back to the page, until they are saved', async () => {
+    const view = open()
+    const input = await toCode(view)
+    const release = hold(view.twoFactor.verifyTotp)
+    await view.user.type(input, '123456{Enter}')
+    view.unmount()
+    await release()
+    const again = view.page()
+    expect(await screen.findByText('two-2')).toBeInTheDocument()
+    await view.user.click(screen.getByRole('button', { name: "I've Saved My Codes" }))
+    again.unmount()
+    view.page()
+    expect(await screen.findByText('On')).toBeInTheDocument()
+    expect(screen.queryByText('two-2')).toBeNull()
+  })
+
+  it('never shows them to somebody else in the same tab', async () => {
+    const view = open({ id: 'one' })
+    await view.user.type(await toCode(view), '123456{Enter}')
+    await screen.findByText('two-2')
+    view.unmount()
+    open({ on: true, id: 'two' })
+    expect(await screen.findByText('On')).toBeInTheDocument()
+    expect(screen.queryByText('two-2')).toBeNull()
+  })
+
+  it('asks before the browser leaves while they are on screen', async () => {
+    const leaves = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    const view = open()
+    await view.user.type(await toCode(view), '123456')
+    expect(leaves()).toBe(true)
+    await view.user.keyboard('{Enter}')
+    await screen.findByText('two-2')
+    expect(leaves()).toBe(false)
+    await view.user.click(screen.getByRole('button', { name: "I've Saved My Codes" }))
+    expect(leaves()).toBe(true)
+  })
+
+  it('offers no Cancel when the site turns it on without a code, but the secret and the codes', async () => {
+    const view = open({ skipVerification: true })
+    await view.user.click(await screen.findByRole('button', { name: 'Turn On' }))
+    await view.user.type(screen.getByLabelText(/your password/i), 'pw{Enter}')
+    expect(await screen.findByText('two-2')).toBeInTheDocument()
+    expect(screen.getByText('ABC234')).toBeInTheDocument()
+    expect(screen.getByText('On')).toBeInTheDocument()
+    expect(cancel()).toBeNull()
+    expect(view.onEnabled).toHaveBeenCalledTimes(1)
+    // Coming back, they still need both
+    view.unmount()
+    view.page()
+    expect(await screen.findByText('two-2')).toBeInTheDocument()
+    expect(screen.getByText('ABC234')).toBeInTheDocument()
+  })
+
+  it('does not say Off after Cancel when it is on', async () => {
+    const view = open()
+    await toCode(view)
+    view.server.on = true
+    await view.user.click(cancel()!)
+    expect(await screen.findByText('two-2')).toBeInTheDocument()
+    expect(screen.queryByText('Off')).toBeNull()
+  })
+
+  it('stays where it is when Cancel cannot find out', async () => {
+    const view = open()
+    await toCode(view)
+    view.authClient.getSession.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await view.user.click(cancel()!)
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.getByLabelText(/6-digit code/)).toBeInTheDocument()
   })
 })
 

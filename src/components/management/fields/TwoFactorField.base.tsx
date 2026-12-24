@@ -18,16 +18,15 @@ import { TwoFactorManagementClient } from '../TwoFactorManagementClient.js'
  * the API is session-based and will only ever operate on the logged-in user's own
  * 2FA settings — no other user's data can be leaked or modified.
  *
- * After 2FA is enabled or disabled, triggers a Next.js router refresh so that
- * the document form re-fetches from the DB and picks up the `twoFactorEnabled`
- * value that Better Auth wrote. Without this, navigating away without clicking
- * Save would overwrite the change.
+ * As soon as 2FA is on or off, refreshes the route so that the document form picks up
+ * the `twoFactorEnabled` value that Better Auth wrote. The server refuses an old value
+ * anyway; see `onlyBetterAuth` in adapter/collections.ts.
  */
 export function TwoFactorFieldBase({ router }: RouterProps) {
   const { id: documentId } = useDocumentInfo()
   const { user } = useAuth()
 
-  const handleComplete = useCallback(() => {
+  const refresh = useCallback(() => {
     router.refresh()
   }, [router])
 
@@ -40,5 +39,5 @@ export function TwoFactorFieldBase({ router }: RouterProps) {
     )
   }
 
-  return <TwoFactorManagementClient onComplete={handleComplete} />
+  return <TwoFactorManagementClient onEnabled={refresh} onComplete={refresh} />
 }
