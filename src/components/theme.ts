@@ -73,13 +73,16 @@ export const radius = {
   medium: css('style-radius-m', 'radius-large'),
 } as const
 
+/** Payload 3 has no variables for font sizes (`--base-body-size` has no unit), so they are written out there. */
+const size = (payload3: string, payload4: string) => (isPayload4 ? `var(--${payload4})` : payload3)
+
 export const font = {
-  small: css('font-size-small', 'text-body-medium-font-size'),
-  base: css('font-size-base', 'text-body-large-font-size'),
-  body: css('base-body-size', 'text-body-large-font-size'),
-  h4: css('font-size-h4', 'text-heading-medium-font-size'),
-  h3: css('font-size-h3', 'text-heading-large-font-size'),
-  h2: css('font-size-h2', 'text-heading-xl-font-size'),
+  small: size('13px', 'text-body-medium-font-size'),
+  base: size('14px', 'text-body-large-font-size'),
+  body: size('13px', 'text-body-large-font-size'),
+  h4: size('16px', 'text-heading-medium-font-size'),
+  h3: size('20px', 'text-heading-large-font-size'),
+  h2: size('24px', 'text-heading-xl-font-size'),
 } as const
 
 /**
@@ -94,6 +97,4 @@ export function space(multiplier: number = 1): string {
 
 /** The props of Payload's own components that were renamed in Payload 4. */
 export const buttonSmall = (isPayload4 ? 'medium' : 'small') as ComponentProps<typeof Button>['size']
-export const buttonDanger = (isPayload4 ? 'destructive' : 'error') as ComponentProps<typeof Button>['buttonStyle']
 export const bannerDanger = (isPayload4 ? 'danger' : 'error') as ComponentProps<typeof Banner>['type']
-export const bannerInfo = (isPayload4 ? 'default' : 'info') as ComponentProps<typeof Banner>['type']

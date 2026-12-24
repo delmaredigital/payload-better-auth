@@ -56,11 +56,16 @@ describe('admin component styles', () => {
       for (const match of readFileSync(file, 'utf8').matchAll(/(--[\w-]+)\s*:/g)) defined.add(match[1])
     }
     const missing = [...used].filter((name) => !defined.has(name)).sort()
-    // Payload 3 never had font size variables. The text there keeps the size it
-    // inherits, as it always has.
-    expect(missing).toEqual(
-      onPayload4 ? [] : ['--font-size-base', '--font-size-h2', '--font-size-h3', '--font-size-h4', '--font-size-small'],
-    )
+    expect(missing).toEqual([])
+  })
+
+  it.each([false, true])('gives headings a size of their own, larger than the text (Payload 4: %s)', async (isPayload4) => {
+    vi.resetModules()
+    vi.doMock('../../src/components/payloadMajor.js', () => ({ isPayload4 }))
+    const { font } = await import('../../src/components/theme.js')
+    // Payload 3 has no variables for this, so there they are written out
+    if (isPayload4) expect(font.h3).toMatch(/^var\(--text-/)
+    else expect([font.small, font.base, font.h4, font.h3, font.h2].map((size) => parseInt(size))).toEqual([13, 14, 16, 20, 24])
   })
 
   it('all go through theme.ts', () => {
