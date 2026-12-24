@@ -1,18 +1,22 @@
 import { AuthCard } from './AuthCard.js'
 import { color, font, radius, space } from '../theme.js'
 
-export function AccessDeniedScreen({ onSignOut }: { onSignOut: () => void }) {
+export function AccessDeniedScreen({ onSignOut, newAccount = false }: {
+  onSignOut: () => void
+  /** The person has just signed up, so nothing went wrong: they only have to wait. */
+  newAccount?: boolean
+}) {
   return (
     <AuthCard center>
         <h1
           style={{
-            color: color.danger,
+            color: newAccount ? color.text : color.danger,
             fontSize: font.h3,
             fontWeight: 600,
             margin: `0 0 ${space()} 0`,
           }}
         >
-          Access Denied
+          {newAccount ? 'Account Created' : 'Access Denied'}
         </h1>
         <p
           style={{
@@ -22,10 +26,12 @@ export function AccessDeniedScreen({ onSignOut }: { onSignOut: () => void }) {
             fontSize: font.small,
           }}
         >
-          You don't have permission to access the admin panel.
-          Please contact an administrator if you believe this is an error.
+          {newAccount
+            ? 'An administrator has to give you access before you can use the admin panel.'
+            : "Your account can't use the admin panel. Ask an administrator if you need access."}
         </p>
         <button
+          type="button"
           onClick={onSignOut}
           style={{
             padding: `${space(0.75)} ${space(1.5)}`,
@@ -37,7 +43,7 @@ export function AccessDeniedScreen({ onSignOut }: { onSignOut: () => void }) {
             cursor: 'pointer',
           }}
         >
-          Sign out and try again
+          {newAccount ? 'Back to login' : 'Sign out and try again'}
         </button>
     </AuthCard>
   )

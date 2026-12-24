@@ -30,7 +30,7 @@ const { ResetPasswordView } = onPayload4
   ? await import('../../src/components/auth/ResetPasswordView.payload4.js')
   : await import('../../src/components/auth/ResetPasswordView.js')
 
-const INVALID_TOKEN_MESSAGE = /invalid or missing reset token/i
+const INVALID_TOKEN_MESSAGE = /this link is not valid/i
 
 function setUrl(path: string) {
   window.history.replaceState(null, '', path)
@@ -85,7 +85,9 @@ describe('ResetPasswordView token handling', () => {
     render(<ResetPasswordView />)
 
     expect(screen.getByText(INVALID_TOKEN_MESSAGE)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /reset password/i })).toBeDisabled()
+    // Nothing to fill in, since it could not be saved, but a way to a new link
+    expect(screen.queryByLabelText(/password/i)).toBeNull()
+    expect(screen.getByRole('link', { name: /back to login/i })).toHaveAttribute('href', '/admin/login')
   })
 
   it('submits the captured token even after the URL was cleaned', async () => {

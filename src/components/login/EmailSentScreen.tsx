@@ -9,7 +9,7 @@ export function EmailSentScreen({
   logo,
   onBack,
 }: {
-  icon: string
+  icon: ReactNode
   message: ReactNode
   note?: ReactNode
   logo?: ReactNode

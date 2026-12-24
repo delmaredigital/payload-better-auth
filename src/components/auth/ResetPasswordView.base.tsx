@@ -4,6 +4,7 @@ import { useState, useEffect, type FormEvent } from 'react'
 import { useConfig } from '@payloadcms/ui'
 import type { RouterProps } from '../navigation.js'
 import { useAuthMountPath } from '../useAuthMountPath.js'
+import { AuthCard } from '../login/AuthCard.js'
 import { color, font, radius, space } from '../theme.js'
 
 export type ResetPasswordViewProps = {
@@ -50,10 +51,7 @@ export function ResetPasswordViewBase({
   const [token] = useState<string | null>(() => searchParams.get('token'))
 
   useEffect(() => {
-    if (!token) {
-      setError('Invalid or missing reset token. Please request a new password reset link.')
-      return
-    }
+    if (!token) return
     // Strip the token from the URL so it doesn't linger in browser history,
     // synced history, or any analytics that records URLs. Remove only the
     // `token` param, preserving the rest of the query string. Runs once on
@@ -77,11 +75,6 @@ export function ResetPasswordViewBase({
 
     if (password !== confirmPassword) {
       setError('Passwords do not match.')
-      return
-    }
-
-    if (!token) {
-      setError('Invalid reset token.')
       return
     }
 
@@ -179,6 +172,30 @@ export function ResetPasswordViewBase({
           </button>
         </div>
       </div>
+    )
+  }
+
+  const backToLogin = (
+    <a
+      href={`${adminRoute}/login`}
+      style={{ display: 'block', marginTop: space(), color: color.text, fontSize: font.small, textAlign: 'center' }}
+    >
+      Back to login
+    </a>
+  )
+
+  // Without a token a new password could not be saved, so don't ask for one
+  if (!token) {
+    return (
+      <AuthCard logo={logo} center>
+        <h1 style={{ color: color.text, fontSize: font.h3, fontWeight: 600, margin: `0 0 ${space(0.5)} 0` }}>
+          {title}
+        </h1>
+        <p style={{ color: color.text, opacity: 0.8, fontSize: font.small, margin: 0 }}>
+          This link is not valid. Go to the login and ask for a new one.
+        </p>
+        {backToLogin}
+      </AuthCard>
     )
   }
 
@@ -328,7 +345,7 @@ export function ResetPasswordViewBase({
 
           <button
             type="submit"
-            disabled={loading || !token}
+            disabled={loading}
             style={{
               width: '100%',
               padding: space(0.75),
@@ -338,14 +355,15 @@ export function ResetPasswordViewBase({
               color: color.onInverse,
               fontSize: font.base,
               fontWeight: 500,
-              cursor: loading || !token ? 'not-allowed' : 'pointer',
-              opacity: loading || !token ? 0.7 : 1,
+              cursor: loading ? 'not-allowed' : 'pointer',
+              opacity: loading ? 0.7 : 1,
               transition: 'opacity 150ms ease',
             }}
           >
             {loading ? 'Resetting...' : 'Reset Password'}
           </button>
         </form>
+        {backToLogin}
       </div>
     </div>
   )

@@ -14,7 +14,6 @@ import {
 } from '../utils/loginMethods.js'
 import type { RouterProps } from './navigation.js'
 import { useAuthClientBaseURL } from './useAuthMountPath.js'
-import { LoadingScreen } from './login/LoadingScreen.js'
 import { AccessDeniedScreen } from './login/AccessDeniedScreen.js'
 import { EmailSentScreen } from './login/EmailSentScreen.js'
 import { TwoFactorForm, type TwoFactorMethod } from './login/TwoFactorForm.js'
@@ -22,6 +21,8 @@ import { EmailOtpForm } from './login/EmailOtpForm.js'
 import { ForgotPasswordForm } from './login/ForgotPasswordForm.js'
 import { RegisterForm } from './login/RegisterForm.js'
 import { LoginForm } from './login/LoginForm.js'
+import { icons } from './login/icons.js'
+import { adminRedirect } from '../utils/loginRedirect.js'
 
 export type LoginViewProps = {
   /** Optional pre-configured auth client */
@@ -31,7 +32,10 @@ export type LoginViewProps = {
   logo?: React.ReactNode
   /** Login page title. Default: 'Login' */
   title?: string
-  /** Path to redirect after successful login. Default: '/admin' */
+  /**
+   * Path to redirect after successful login, unless a page of the admin panel sent
+   * people to the login: then they go back there. Default: '/admin'
+   */
   afterLoginPath?: string
   /**
    * Required role(s) for admin access.
@@ -113,7 +117,7 @@ export type LoginViewProps = {
   enableEmailOtp?: boolean | 'auto'
   /**
    * Where the emailed magic link returns after verification.
-   * Default: afterLoginPath
+   * Default: where a password sign-in leads
    */
   magicLinkCallbackURL?: string
   /** Resolved social providers to display (server-resolved by LoginViewWrapper). Default: none. */
@@ -246,8 +250,22 @@ export function LoginViewBase({
 }: LoginViewProps & RouterProps) {
 
   // Payload Config
-  const {config: {routes: {admin:adminRoute}}} = useConfig()
+  const { config } = useConfig()
+  const adminRoute = config.routes.admin
   const authBaseURL = useAuthClientBaseURL(authBasePath)
+  // The page that sent people here, if it is one of ours. Read in an effect: on the way from
+  // another page, Next.js changes the address only after this has rendered. And read once,
+  // because an error from a social provider removes the query below.
+  const redirectTo = useRef<string | null>(null)
+  useEffect(() => {
+    redirectTo.current ??= adminRedirect(
+      new URLSearchParams(window.location.search).get('redirect'),
+      { admin: adminRoute, ...config.admin?.routes },
+      window.location.origin
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const destination = () => redirectTo.current ?? afterLoginPath
   // View state
   const [viewMode, setViewMode] = useState<ViewMode>('login')
 
@@ -263,8 +281,7 @@ export function LoginViewBase({
   const [loading, setLoading] = useState(false)
   const [passkeyLoading, setPasskeyLoading] = useState(false)
   const [socialLoading, setSocialLoading] = useState<string | null>(null) // provider id in flight
-  const [checkingSession, setCheckingSession] = useState(true)
-  const [accessDenied, setAccessDenied] = useState(false)
+  const [accessDenied, setAccessDenied] = useState<false | 'refused' | 'newAccount'>(false)
 
   // Which methods to show. LoginViewWrapper resolves these server-side from the
   // Better Auth instance's options and passes concrete booleans. For standalone
@@ -338,16 +355,14 @@ export function LoginViewBase({
           const user = result.data.user as object
           // User is logged in, check role
           if (checkUserRoles(user, requiredRole, requireAllRoles, roleField)) {
-            router.push(afterLoginPath)
-            return
+            router.push(destination())
           } else {
-            setAccessDenied(true)
+            setAccessDenied('refused')
           }
         }
       } catch {
-        // No session, show login form
+        // No session: the login form is there already
       }
-      if (!ignore) setCheckingSession(false)
     }
     checkSession()
     return () => {
@@ -384,10 +399,10 @@ export function LoginViewBase({
     if (!sessionResult.data?.user) return 'noSession'
     const user = sessionResult.data.user as object
     if (!checkUserRoles(user, requiredRole, requireAllRoles, roleField)) {
-      setAccessDenied(true)
+      setAccessDenied('refused')
       return 'accessDenied'
     }
-    router.push(afterLoginPath)
+    router.push(destination())
     router.refresh()
     return 'redirected'
   }
@@ -485,6 +500,7 @@ export function LoginViewBase({
           setError('Account created but session could not be verified. Please sign in.')
           setLoading(false)
         } else if (outcome === 'accessDenied') {
+          setAccessDenied('newAccount')
           setLoading(false)
         }
       } else {
@@ -693,7 +709,7 @@ export function LoginViewBase({
       const loginUrl = window.location.href.split('?')[0].split('#')[0]
       const result = await client.signIn.social({
         provider: providerId,
-        callbackURL: socialCallbackURL ?? loginUrl,
+        callbackURL: socialCallbackURL ?? (redirectTo.current ? `${loginUrl}?redirect=${encodeURIComponent(redirectTo.current)}` : loginUrl),
         errorCallbackURL: loginUrl,
       })
       if (result?.error) {
@@ -733,7 +749,7 @@ export function LoginViewBase({
       const client = await getClient()
       const result = await client.signIn.magicLink({
         email,
-        callbackURL: magicLinkCallbackURL ?? afterLoginPath,
+        callbackURL: magicLinkCallbackURL ?? destination(),
       })
       if (result.error) {
         setError(result.error.message ?? 'Failed to send sign-in link')
@@ -803,17 +819,14 @@ export function LoginViewBase({
     const client = await getClient()
     await client.signOut()
     setAccessDenied(false)
+    switchView('login')
+    setPassword('')
     router.refresh()
-  }
-
-  // Loading state while checking session
-  if (checkingSession) {
-    return <LoadingScreen />
   }
 
   // Access denied state
   if (accessDenied) {
-    return <AccessDeniedScreen onSignOut={handleSignOut} />
+    return <AccessDeniedScreen onSignOut={handleSignOut} newAccount={accessDenied === 'newAccount'} />
   }
 
   // Two-factor verification view
@@ -859,7 +872,7 @@ export function LoginViewBase({
   if (viewMode === 'resetSent') {
     return (
       <EmailSentScreen
-        icon="✓"
+        icon={icons.mail}
         message={<>We&apos;ve sent a password reset link to <strong>{email}</strong></>}
         note="Didn't receive the email? Check your spam folder or try again."
         logo={logo}
@@ -872,7 +885,7 @@ export function LoginViewBase({
   if (viewMode === 'magicLinkSent') {
     return (
       <EmailSentScreen
-        icon="✉"
+        icon={icons.mail}
         message={<>We&apos;ve sent a sign-in link to <strong>{email}</strong></>}
         logo={logo}
         onBack={handleBackToLogin}
@@ -914,7 +927,7 @@ export function LoginViewBase({
   if (passkeyAvailable) {
     secondaryMethods.push({
       key: 'passkey',
-      icon: '🔐',
+      icon: icons.key,
       label: passkeyLoading ? 'Authenticating...' : 'Sign in with Passkey',
       onClick: handlePasskeySignIn,
       busy: passkeyLoading,
@@ -923,7 +936,7 @@ export function LoginViewBase({
   if (magicLinkAvailable && primaryMethod !== 'magicLink') {
     secondaryMethods.push({
       key: 'magicLink',
-      icon: '✉',
+      icon: icons.mail,
       label: 'Email me a link',
       onClick: () => handleSendMagicLink(),
       busy: false,
@@ -932,7 +945,7 @@ export function LoginViewBase({
   if (emailOtpAvailable && primaryMethod !== 'emailOtp') {
     secondaryMethods.push({
       key: 'emailOtp',
-      icon: '#️⃣',
+      icon: icons.code,
       label: 'Email me a code',
       onClick: () => handleSendEmailOtp(),
       busy: false,

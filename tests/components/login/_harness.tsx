@@ -65,12 +65,13 @@ export function renderLogin(
   props: Partial<LoginViewProps> = {},
   sessionUser: Record<string, unknown> | null = null,
   clientOverrides: Record<string, unknown> = {},
+  Wrapper?: React.ComponentType<{ children: React.ReactNode }>,
 ) {
   push.mockClear()
   refresh.mockClear()
   const client = makeClient(clientOverrides)
   client.getSession.mockResolvedValue({ data: sessionUser ? { user: sessionUser } : null })
   const user = userEvent.setup()
-  const utils = render(<LoginView authClient={client} {...props} />)
+  const utils = render(<LoginView authClient={client} {...props} />, { wrapper: Wrapper })
   return { client, router: { push, refresh }, user, ...utils }
 }
