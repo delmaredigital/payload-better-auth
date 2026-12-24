@@ -2,7 +2,7 @@ import type { Config } from 'payload'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@payloadcms/ui/shared', () => ({ getVisibleEntities: () => ({ collections: [], globals: [] }) }))
-vi.mock('@payloadcms/ui', () => ({}))
+vi.mock('@payloadcms/ui', () => ({ SetStepNav: () => null }))
 const { loginUrlFor, renderSecurityView } = await import('../../src/components/management/views/securityView.js')
 const { credentialFields } = await import('../../src/utils/credential.js')
 const { adminRedirect } = await import('../../src/utils/loginRedirect.js')
@@ -28,7 +28,7 @@ describe('a security page for someone who is signed out', () => {
     const content = vi.fn()
     const req = { user, i18n: { t: (key: string) => key }, payload: { config: config('/admin') } }
     const props = { initPageResult: { req, permissions: { canAccessAdmin: true } }, params: Promise.resolve({ segments: ['security'] }) }
-    const page = await renderSecurityView(props as never, (() => null) as never, redirect, content).catch((error) => {
+    const page = await renderSecurityView(props as never, (() => null) as never, redirect, content, { title: 'API Keys' }).catch((error) => {
       if (error !== left) throw error
     })
     expect(content).not.toHaveBeenCalled()
@@ -46,6 +46,12 @@ describe('a security page for someone who is signed out', () => {
   })
 })
 
+it('names the page in the breadcrumb', async () => {
+  const req = { user: { id: 1 }, i18n: {}, payload: { config: config('/admin') } }
+  const page = await renderSecurityView({ initPageResult: { req, permissions: { canAccessAdmin: true } } } as never, (() => null) as never, vi.fn() as never, () => null, { title: 'API Keys' })
+  expect(JSON.stringify(page)).toContain('"nav":[{"label":"API Keys"}]')
+})
+
 describe('the fields and lists in the admin panel', () => {
   const betterAuthOptions = { plugins: [twoFactor()] }
   const users = { slug: 'users', auth: { disableLocalStrategy: true as const }, fields: [{ name: 'name', type: 'text' as const }] }
@@ -59,6 +65,18 @@ describe('the fields and lists in the admin panel', () => {
     const shown = (id: unknown, user: unknown) => field.admin.condition({ id }, {}, { user })
     expect([shown(1, { id: 1 }), shown('1', { id: 1 }), shown(2, { id: 1 }), shown(1, null)]).toEqual([false, false, true, true])
     expect(field.admin.readOnly).toBe(true)
+  })
+
+  it("leaves a required field of the site's own as it is: a condition would make its column optional", async () => {
+    const own = (required: boolean) => ({ name: 'twoFactorEnabled', type: 'checkbox' as const, required, defaultValue: false })
+    const conditionOf = async (required: boolean) => {
+      const withTables = await betterAuthCollections({ betterAuthOptions })({ collections: [{ ...users, fields: [own(required)] }] } as unknown as Config)
+      const { collections } = await createBetterAuthPlugin({ createAuth: vi.fn(), admin: { betterAuthOptions } })(withTables)
+      const field = collections!.find(({ slug }) => slug === 'users')!.fields.find((f) => 'name' in f && f.name === 'twoFactorEnabled') as any
+      return field.admin?.condition
+    }
+    expect(await conditionOf(true)).toBeUndefined()
+    expect(await conditionOf(false)).toBeTypeOf('function')
   })
 
   it('says whose session it is first, and nothing about schemas', async () => {

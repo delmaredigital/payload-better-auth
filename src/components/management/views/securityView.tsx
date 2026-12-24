@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import type { AdminViewProps, Locale } from 'payload'
 import type { AdminTemplate } from './adminTemplate.js'
+import { SetStepNav } from '@payloadcms/ui'
 import { getVisibleEntities } from '@payloadcms/ui/shared'
 import { isSessionUser } from '../../../utils/credential.js'
 import { space } from '../../theme.js'
@@ -41,7 +42,7 @@ export async function renderSecurityView(
   DefaultTemplate: AdminTemplate,
   redirect: Redirect,
   content: (req: SignedInRequest) => ReactNode | Promise<ReactNode>,
-  { ownAccount = false } = {},
+  { title, ownAccount = false }: { title: string; ownAccount?: boolean },
 ) {
   const { permissions, req } = initPageResult
   const { payload, user } = req
@@ -74,6 +75,7 @@ export async function renderSecurityView(
       user={user}
       visibleEntities={getVisibleEntities({ req })}
     >
+      <SetStepNav nav={[{ label: title }]} />
       {children}
     </DefaultTemplate>
   )

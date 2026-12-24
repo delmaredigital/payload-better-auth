@@ -68,5 +68,5 @@ export async function renderApiKeysView(props: ApiKeysViewProps, DefaultTemplate
       )}
       organizations={await getUserOrganizations(payload, user.id)}
     />
-  ))
+  ), { title: 'API Keys' })
 }
