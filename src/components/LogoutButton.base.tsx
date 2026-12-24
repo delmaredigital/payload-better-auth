@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useConfig } from '@payloadcms/ui'
+import { adminPath } from './adminPath.js'
 import type { RouterProps } from './navigation.js'
 import { useAuthMountPath } from './useAuthMountPath.js'
 
@@ -39,7 +40,7 @@ export function LogoutButtonBase({ router }: RouterProps) {
         }),
       ])
 
-      router.push(`${adminRoute}/login`)
+      router.push(adminPath(adminRoute, '/login'))
     } catch (error) {
       console.error('[better-auth] Logout error:', error)
       setIsLoading(false)

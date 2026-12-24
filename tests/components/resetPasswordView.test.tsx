@@ -11,7 +11,8 @@ import { onPayload4 } from '../setup/major.js'
 
 const push = vi.fn()
 const refresh = vi.fn()
-const { searchParamsRef } = vi.hoisted(() => ({
+const { adminRoute, searchParamsRef } = vi.hoisted(() => ({
+  adminRoute: { current: '/admin' },
   searchParamsRef: { current: new URLSearchParams() },
 }))
 
@@ -22,7 +23,7 @@ vi.mock('next/navigation.js', () => ({
 vi.mock('@payloadcms/ui', () => ({
   useRouter: () => ({ push, refresh }),
   useSearchParams: () => searchParamsRef.current,
-  useConfig: () => ({ config: { routes: { admin: '/admin', api: '/api' } } }),
+  useConfig: () => ({ config: { routes: { admin: adminRoute.current, api: '/api' } } }),
 }))
 
 // Each major is tested with its own version.
@@ -88,6 +89,26 @@ describe('ResetPasswordView token handling', () => {
     // Nothing to fill in, since it could not be saved, but a way to a new link
     expect(screen.queryByLabelText(/password/i)).toBeNull()
     expect(screen.getByRole('link', { name: /back to login/i })).toHaveAttribute('href', '/admin/login')
+  })
+
+  it.each([
+    ['/admin', undefined, '/admin/login'],
+    // `//login` would be another site
+    ['/', undefined, '/login'],
+    ['/admin', '/account/sign-in', '/account/sign-in'],
+  ])('leads back to the right login (admin panel at %s, afterResetPath %s)', async (admin, afterResetPath, expected) => {
+    adminRoute.current = admin
+    try {
+      for (const query of ['', 'token=abc123']) {
+        searchParamsRef.current = new URLSearchParams(query)
+        setUrl(`/reset?${query}`)
+        const { unmount } = render(<ResetPasswordView afterResetPath={afterResetPath} />)
+        expect(screen.getByRole('link', { name: /back to login/i })).toHaveAttribute('href', expected)
+        unmount()
+      }
+    } finally {
+      adminRoute.current = '/admin'
+    }
   })
 
   it('submits the captured token even after the URL was cleaned', async () => {

@@ -1,6 +1,7 @@
 'use client'
 
 import { NavGroup, useConfig } from '@payloadcms/ui'
+import { adminPath } from '../adminPath.js'
 
 export type SecurityNavLinksProps = {
   /** Base path for security views. Default: '/admin/security' */
@@ -31,7 +32,7 @@ export function SecurityNavLinks({
     return null
   }
 
-  const resolvedBasePath = basePath ?? `${adminRoute}/security`
+  const resolvedBasePath = basePath ?? adminPath(adminRoute, '/security')
 
   return (
     <NavGroup label="Security">

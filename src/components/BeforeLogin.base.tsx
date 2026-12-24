@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { useConfig } from '@payloadcms/ui'
+import { adminPath } from './adminPath.js'
 import type { RouterProps } from './navigation.js'
 import { color } from './theme.js'
 
@@ -20,7 +21,7 @@ export function BeforeLoginBase({ loginUrl, router }: BeforeLoginProps & RouterP
       routes: { admin: adminRoute },
     },
   } = useConfig()
-  const target = loginUrl ?? `${adminRoute}/login`
+  const target = loginUrl ?? adminPath(adminRoute, '/login')
 
   useEffect(() => {
     router.replace(target)

@@ -12,6 +12,7 @@ import {
   DEFAULT_OTP_LENGTHS,
   type OtpLengths,
 } from '../utils/loginMethods.js'
+import { adminPath } from './adminPath.js'
 import type { RouterProps } from './navigation.js'
 import { useAuthClientBaseURL } from './useAuthMountPath.js'
 import { AccessDeniedScreen } from './login/AccessDeniedScreen.js'
@@ -527,7 +528,7 @@ export function LoginViewBase({
       const client = await getClient()
       const result = await client.requestPasswordReset({
         email,
-        redirectTo: resetPasswordUrl ?? `${window.location.origin}${adminRoute}/reset-password`,
+        redirectTo: resetPasswordUrl ?? `${window.location.origin}${adminPath(adminRoute, '/reset-password')}`,
       })
 
       if (result.error) {

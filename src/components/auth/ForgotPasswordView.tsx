@@ -3,6 +3,7 @@
 import { useConfig } from '@payloadcms/ui'
 import { useState, useRef, type FormEvent } from 'react'
 import { createAuthClient } from 'better-auth/react'
+import { adminPath } from '../adminPath.js'
 import { useAuthClientBaseURL } from '../useAuthMountPath.js'
 import { color, font, radius, space } from '../theme.js'
 
@@ -62,7 +63,7 @@ export function ForgotPasswordView({
       const client = getClient()
       const result = await client.requestPasswordReset({
         email,
-        redirectTo: `${window.location.origin}${adminRoute}/reset-password`,
+        redirectTo: `${window.location.origin}${adminPath(adminRoute, '/reset-password')}`,
       })
 
       // Better Auth already answers unknown emails with a success (that's the

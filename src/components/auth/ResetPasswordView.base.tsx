@@ -2,6 +2,7 @@
 
 import { useState, useEffect, type FormEvent } from 'react'
 import { useConfig } from '@payloadcms/ui'
+import { adminPath } from '../adminPath.js'
 import type { RouterProps } from '../navigation.js'
 import { useAuthMountPath } from '../useAuthMountPath.js'
 import { AuthCard } from '../login/AuthCard.js'
@@ -12,7 +13,7 @@ export type ResetPasswordViewProps = {
   logo?: React.ReactNode
   /** Page title. Default: 'Reset Password' */
   title?: string
-  /** Path to redirect after successful reset. Defaults to `${routes.admin}/login`. */
+  /** The login page, for after the reset and for "Back to login". Defaults to `${routes.admin}/login`. */
   afterResetPath?: string
   /** Minimum password length. Default: 8 */
   minPasswordLength?: number
@@ -37,7 +38,7 @@ export function ResetPasswordViewBase({
     },
   } = useConfig()
   const authMountPath = useAuthMountPath()
-  const resolvedAfterResetPath = afterResetPath ?? `${adminRoute}/login`
+  const resolvedAfterResetPath = afterResetPath ?? adminPath(adminRoute, '/login')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -177,7 +178,7 @@ export function ResetPasswordViewBase({
 
   const backToLogin = (
     <a
-      href={`${adminRoute}/login`}
+      href={resolvedAfterResetPath}
       style={{ display: 'block', marginTop: space(), color: color.text, fontSize: font.small, textAlign: 'center' }}
     >
       Back to login
