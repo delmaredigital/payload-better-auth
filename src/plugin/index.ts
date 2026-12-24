@@ -303,6 +303,11 @@ type AuthApi = {
 }
 
 /**
+/** `message` and `code` are what Better Auth's client reads. `error` is what this endpoint sent before. */
+function keyCreationError(status: number, message: string, code?: string): Response {
+  return Response.json({ message, ...(code && { code }), error: message }, { status })
+}
+
  * Handle API key creation server-side.
  * Passes permissions directly from the client to Better Auth's server API.
  *
@@ -322,10 +327,7 @@ async function handleApiKeyCreate(
     // with its own JSON Response, so a refreshed cookie would never reach the client.
     const session = await authApi.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user?.id) {
-      return new Response(
-        JSON.stringify({ error: 'Unauthorized' }),
-        { status: 401, headers: { 'Content-Type': 'application/json' } }
-      )
+      return keyCreationError(401, 'Unauthorized')
     }
 
     // If organizationId is provided, validate that the user is a member
@@ -345,10 +347,7 @@ async function handleApiKeyCreate(
           depth: 0,
         })
         if (memberships.docs.length === 0) {
-          return new Response(
-            JSON.stringify({ error: 'You are not a member of this organization' }),
-            { status: 403, headers: { 'Content-Type': 'application/json' } }
-          )
+          return keyCreationError(403, 'You are not a member of this organization')
         }
       } catch {
         // Members collection might not exist — allow creation without org binding
@@ -380,10 +379,7 @@ async function handleApiKeyCreate(
 
     // Call Better Auth's server-side API
     if (typeof authApi.createApiKey !== 'function') {
-      return new Response(
-        JSON.stringify({ error: 'API key plugin not enabled' }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      )
+      return keyCreationError(400, 'API key plugin not enabled')
     }
 
     const result = await authApi.createApiKey(createOptions)
@@ -393,11 +389,10 @@ async function handleApiKeyCreate(
     })
   } catch (error) {
     console.error('[better-auth] API key creation error:', error)
-    const message = error instanceof Error ? error.message : 'Failed to create API key'
-    return new Response(
-      JSON.stringify({ error: message }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    )
+    // Better Auth's own refusals, such as a name that is too long, say what is wrong and with which status
+    const { statusCode, body: details } = (error ?? {}) as { statusCode?: number; body?: { code?: string } }
+    const message = error instanceof Error && error.message ? error.message : 'Failed to create API key'
+    return keyCreationError(statusCode ?? 500, message, details?.code)
   }
 }
 

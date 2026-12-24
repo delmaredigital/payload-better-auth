@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { APIError } from 'better-auth/api'
 import type { Config, Endpoint, PayloadRequest } from 'payload'
 import { createBetterAuthPlugin } from '../../src/plugin/index.js'
 
@@ -110,6 +111,18 @@ describe('api-key endpoint guard — session reads are refresh-free', () => {
     for (const [args] of getSession.mock.calls) {
       expect(args).toMatchObject({ query: { disableCookieCache: true, disableRefresh: true } })
     }
+  })
+
+  it('passes on why Better Auth refused a key, as its client reads it', async () => {
+    const { config, payload, createApiKey } = await setup(session())
+    const create = async () => {
+      const response = await authEndpoint(config, 'post').handler(request(payload, 'POST', '/api/auth/api-key/create', { name: 'ci' }))
+      return [response.status, await response.json()]
+    }
+    createApiKey.mockRejectedValueOnce(new APIError('BAD_REQUEST', { code: 'INVALID_NAME_LENGTH', message: 'Too long' }))
+    expect(await create()).toEqual([400, { code: 'INVALID_NAME_LENGTH', message: 'Too long', error: 'Too long' }])
+    createApiKey.mockRejectedValueOnce(new Error('Database unavailable'))
+    expect(await create()).toEqual([500, { message: 'Database unavailable', error: 'Database unavailable' }])
   })
 
   it('still rejects an unauthenticated caller before anything reaches Better Auth', async () => {
