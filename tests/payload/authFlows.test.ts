@@ -220,6 +220,13 @@ describe.each(['serial', 'uuid'] as IDType[])('a site with %s ids', (idType) => 
     expect((await reused.fetch('/auth/two-factor/verify-backup-code', { body: { code: backupCodes[0] } })).status).toBe(401)
     expect((await reused.fetch('/users/me')).json.user).toBeNull()
 
+    // New ones replace the old ones
+    expect((await browser.fetch('/auth/two-factor/generate-backup-codes', { body: { password: 'wrong-password' } })).status).toBe(400)
+    const { status, json: renewed } = await browser.fetch('/auth/two-factor/generate-backup-codes', { body: { password: PASSWORD } })
+    expect(status).toBe(200)
+    expect((await (await signIn()).fetch('/auth/two-factor/verify-backup-code', { body: { code: backupCodes[1] } })).status).toBe(401)
+    expect((await (await signIn()).fetch('/auth/two-factor/verify-backup-code', { body: { code: renewed.backupCodes[0] } })).status).toBe(200)
+
     const twoFactors = (await admin.fetch('/twoFactors')).json.docs
     expect(twoFactors.length).toBeGreaterThan(0)
     for (const row of twoFactors) {

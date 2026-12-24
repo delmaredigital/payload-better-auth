@@ -162,7 +162,7 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
 
     it('changes their own name, and nothing else', async () => {
       expect((await patch(member, memberUser.id, { name: 'New name' })).status).toBe(200)
-      for (const change of [{ role: 'admin' }, { email: 'other@example.test' }, { emailVerified: true }, { twoFactorEnabled: false }, { name: 'x', role: 'admin' }]) {
+      for (const change of [{ role: 'admin' }, { email: 'other@example.test' }, { emailVerified: true }, { name: 'x', role: 'admin' }]) {
         expect((await patch(member, memberUser.id, change)).status, JSON.stringify(change)).toBe(403)
       }
       const user = await site.payload.findByID({ collection: 'users', id: memberUser.id, overrideAccess: true })
@@ -612,7 +612,10 @@ describe('sites that differ', () => {
     // Better Auth says people don't set these themselves, so neither does this collection.
     await site.payload.update({ collection: 'users', id: user.id, data: { twoFactorEnabled: true, banned: true, banExpires: '2020-01-01T00:00:00.000Z' }, overrideAccess: true })
     const patch = (body: object) => member.fetch(`/users/${user.id}`, { method: 'PATCH', body })
-    for (const change of [{ twoFactorEnabled: false }, { banned: false, name: 'Mine' }, { credits: 5 }]) {
+    // A tab from before they turned it on sends the old value along. The rest of that save counts.
+    expect((await patch({ twoFactorEnabled: false, name: 'From an old tab' })).status).toBe(200)
+    expect(await site.payload.findByID({ collection: 'users', id: user.id, overrideAccess: true })).toMatchObject({ twoFactorEnabled: true, name: 'From an old tab' })
+    for (const change of [{ banned: false, name: 'Mine' }, { credits: 5 }]) {
       const { status, json } = await patch(change)
       expect(status).toBe(403)
       expect(json.errors[0].message).toContain(`You can't change "${Object.keys(change)[0]}"`)

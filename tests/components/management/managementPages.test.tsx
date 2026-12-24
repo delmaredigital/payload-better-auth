@@ -140,6 +140,7 @@ describe('two-factor authentication on the page of a user', () => {
       enable: vi.fn(async (_: object) => answer(() => { if (skipVerification) server.on = true }, { method: 'totp', totpURI: 'otpauth://totp/x?secret=ABC234', backupCodes: ['one-1', 'two-2'] })),
       disable: vi.fn(async (_: object) => answer(() => { server.on = false })),
       verifyTotp: vi.fn(async (_: object) => answer(() => { server.on = true })),
+      generateBackupCodes: vi.fn(async (_: object) => answer(() => {}, { status: true, backupCodes: ['new-1', 'new-2'] })),
     }
     const authClient = { getSession: vi.fn(async (_?: object) => ({ data: { user: { id, twoFactorEnabled: server.on } }, error: null })), twoFactor }
     const [onComplete, onEnabled] = [vi.fn(), vi.fn()]
@@ -248,30 +249,33 @@ describe('two-factor authentication on the page of a user', () => {
     expect(await screen.findByText('two-2')).toBeInTheDocument()
   })
 
-  it('shows them again when people come back to the page, until they are saved', async () => {
+  it('makes new codes for someone who left before they had saved them', async () => {
     const view = open()
-    const input = await toCode(view)
-    const release = hold(view.twoFactor.verifyTotp)
-    await view.user.type(input, '123456{Enter}')
-    view.unmount()
-    await release()
-    const again = view.page()
-    expect(await screen.findByText('two-2')).toBeInTheDocument()
-    await view.user.click(screen.getByRole('button', { name: "I've Saved My Codes" }))
-    again.unmount()
-    view.page()
-    expect(await screen.findByText('On')).toBeInTheDocument()
-    expect(screen.queryByText('two-2')).toBeNull()
-  })
-
-  it('never shows them to somebody else in the same tab', async () => {
-    const view = open({ id: 'one' })
     await view.user.type(await toCode(view), '123456{Enter}')
     await screen.findByText('two-2')
     view.unmount()
-    open({ on: true, id: 'two' })
-    expect(await screen.findByText('On')).toBeInTheDocument()
+    view.page()
+    await view.user.click(await screen.findByRole('button', { name: 'New Backup Codes' }))
+    // Nothing that belongs to an earlier visit, which could be somebody else's
     expect(screen.queryByText('two-2')).toBeNull()
+    await view.user.type(screen.getByLabelText(/your password, to replace your backup codes/i), 'pw{Enter}')
+    expect(view.twoFactor.generateBackupCodes).toHaveBeenCalledWith({ password: 'pw' })
+    expect(await screen.findByText('new-2')).toBeInTheDocument()
+    expect(screen.getByText(/Your old codes no longer work/)).toBeInTheDocument()
+    await view.user.click(screen.getByRole('button', { name: "I've Saved My Codes" }))
+    expect(screen.queryByText('new-2')).toBeNull()
+    expect(screen.getByText('On')).toBeInTheDocument()
+    expect(view.onComplete).not.toHaveBeenCalled()
+  })
+
+  it('says why there are no new codes', async () => {
+    const view = open({ on: true })
+    view.twoFactor.generateBackupCodes.mockResolvedValueOnce({ data: null, error: { message: 'Invalid password' } } as any)
+    await view.user.click(await screen.findByRole('button', { name: 'New Backup Codes' }))
+    await view.user.type(screen.getByLabelText(/your password/i), 'pw{Enter}')
+    expect(await screen.findByText('Invalid password')).toBeInTheDocument()
+    await view.user.click(cancel()!)
+    expect(screen.getByText('On')).toBeInTheDocument()
   })
 
   it('asks before the browser leaves while they are on screen', async () => {
@@ -295,11 +299,6 @@ describe('two-factor authentication on the page of a user', () => {
     expect(screen.getByText('On')).toBeInTheDocument()
     expect(cancel()).toBeNull()
     expect(view.onEnabled).toHaveBeenCalledTimes(1)
-    // Coming back, they still need both
-    view.unmount()
-    view.page()
-    expect(await screen.findByText('two-2')).toBeInTheDocument()
-    expect(screen.getByText('ABC234')).toBeInTheDocument()
   })
 
   it('does not say Off after Cancel when it is on', async () => {
@@ -307,8 +306,11 @@ describe('two-factor authentication on the page of a user', () => {
     await toCode(view)
     view.server.on = true
     await view.user.click(cancel()!)
-    expect(await screen.findByText('two-2')).toBeInTheDocument()
-    expect(screen.queryByText('Off')).toBeNull()
+    expect(await screen.findByText('On')).toBeInTheDocument()
+    // They belong to a setup that nobody finished
+    expect(screen.queryByText('two-2')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent(/turned on somewhere else/)
+    expect(view.onEnabled).toHaveBeenCalledTimes(1)
   })
 
   it('stays where it is when Cancel cannot find out', async () => {

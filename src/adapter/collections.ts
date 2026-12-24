@@ -904,13 +904,7 @@ function notOnOwnRecord(name: string, adminRoles: string[]): FieldAccess {
  * without their code. So saving a user leaves it alone, for administrators too. Code with
  * `overrideAccess: true`, as Better Auth's own writes, is not asked.
  */
-function onlyBetterAuth(name: string, adminRoles: string[]): FieldAccess {
-  const ownRecord = notOnOwnRecord(name, adminRoles)
-  return async (args) => {
-    await ownRecord(args)
-    return false
-  }
-}
+const onlyBetterAuth: FieldAccess = () => false
 
 /** A form sends every field along, unchanged ones too, and dates and empty values in another shape than they are stored. */
 function sameValue(sent: unknown, stored: unknown): boolean {
@@ -997,7 +991,7 @@ export function augmentCollectionWithMissingFields(
         type: fieldType,
         ...(isReadOnly && { admin: { readOnly: true } }),
         ...(modelKey === 'user' && fieldDef.input === false && {
-          access: { update: (fieldKey === TWO_FACTOR_FLAG ? onlyBetterAuth : notOnOwnRecord)(payloadFieldName, adminRoles) },
+          access: { update: fieldKey === TWO_FACTOR_FLAG ? onlyBetterAuth : notOnOwnRecord(payloadFieldName, adminRoles) },
         }),
         ...(saveToJWT !== undefined && { saveToJWT }),
       }
@@ -1039,7 +1033,7 @@ export function augmentCollectionWithMissingFields(
     const name = flag.fieldName ?? TWO_FACTOR_FLAG
     fields = withField(fields, name, (field) => {
       const { access } = field as { access?: { update?: unknown } }
-      return access?.update ? field : ({ ...field, access: { ...access, update: onlyBetterAuth(name, adminRoles) } } as Field)
+      return access?.update ? field : ({ ...field, access: { ...access, update: onlyBetterAuth } } as Field)
     })
   }
 

@@ -26,14 +26,6 @@ const inputStyle: CSSProperties = {
 }
 const labelStyle: CSSProperties = { display: 'block', marginBottom: space(0.25), color: color.text }
 
-/**
- * Backup codes that people have not saved yet, by user, and the secret for their app until a
- * code from it was accepted. They exist nowhere else, so they outlive this component: someone
- * who follows a link in the admin panel finds them again when they come back. A reload loses
- * them, and the browser asks before one.
- */
-const unsaved = new Map<string, { codes: string[]; totpUri?: string }>()
-
 export type TwoFactorManagementClientProps = {
   /** Optional pre-configured auth client */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -68,10 +60,9 @@ export function TwoFactorManagementClient({
   const [backupCodes, setBackupCodes] = useState<string[]>([])
   const [verificationCode, setVerificationCode] = useState('')
   const [password, setPassword] = useState('')
-  const [passwordAction, setPasswordAction] = useState<'enable' | 'disable'>('enable')
+  const [passwordAction, setPasswordAction] = useState<'enable' | 'disable' | 'renew'>('enable')
   const [actionLoading, setActionLoading] = useState(false)
   const busy = useRef(false)
-  const userId = useRef('')
   const id = useId()
 
   // Full mount URL (origin + routes.api + authBasePath) so the client works
@@ -90,13 +81,11 @@ export function TwoFactorManagementClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  /** Who is signed in, and whether the server asks them for a code. Never from the cookie, which can be behind. */
+  /** Whether the server asks them for a code. Never from the cookie, which can be behind. */
   async function readSession() {
     const { data, error: failure } = await getClient().getSession({ query: { disableCookieCache: true } })
     if (failure) throw failure
-    const user = data?.user as { id?: unknown; twoFactorEnabled?: boolean } | undefined
-    userId.current = String(user?.id)
-    return user?.twoFactorEnabled ?? false
+    return (data?.user as { twoFactorEnabled?: boolean } | undefined)?.twoFactorEnabled ?? false
   }
 
   // `isActive` guards against setState after unmount and StrictMode double-run.
@@ -104,15 +93,7 @@ export function TwoFactorManagementClient({
     setLoading(true)
     try {
       const on = await readSession()
-      if (!isActive()) return
-      setIsEnabled(on)
-      // They left before they had saved their codes
-      const left = on && unsaved.get(userId.current)
-      if (left) {
-        setBackupCodes(left.codes)
-        showApp(left.totpUri)
-        setStep('backup')
-      }
+      if (isActive()) setIsEnabled(on)
     } catch {
       if (isActive()) setError('Could not find out whether this is on. Reload the page to try again.')
     } finally {
@@ -144,14 +125,11 @@ export function TwoFactorManagementClient({
   }
 
   /** The server asks for a code from now on, so the way in without the app has to be on screen. */
-  function showBackupCodes({ verified }: { verified: boolean }) {
+  function showBackupCodes() {
     setIsEnabled(true)
     setVerificationCode('')
     if (backupCodes.length > 0) {
-      if (verified) {
-        showApp(undefined)
-        unsaved.set(userId.current, { codes: backupCodes })
-      }
+      showApp(undefined)
       setStep('backup')
       onEnabled?.()
     } else {
@@ -161,7 +139,7 @@ export function TwoFactorManagementClient({
     }
   }
 
-  function askForPassword(action: 'enable' | 'disable') {
+  function askForPassword(action: 'enable' | 'disable' | 'renew') {
     setPasswordAction(action)
     setStep('password')
     setPassword('')
@@ -170,7 +148,7 @@ export function TwoFactorManagementClient({
 
   function handlePasswordContinue() {
     if (!password) return
-    void run(passwordAction === 'disable' ? disable : enable)
+    void run({ enable, disable, renew }[passwordAction])
   }
 
   async function enable() {
@@ -188,7 +166,6 @@ export function TwoFactorManagementClient({
           return
         }
         const codes: string[] = result.data.backupCodes ?? []
-        if (codes.length > 0) unsaved.set(userId.current, { codes, totpUri: result.data.totpURI })
         showApp(result.data.totpURI)
         setBackupCodes(codes)
         setPassword('') // Clear password
@@ -210,10 +187,10 @@ export function TwoFactorManagementClient({
     try {
       const result = await getClient().twoFactor.verifyTotp({ code: verificationCode })
       if (result.error) setError(result.error.message ?? 'Invalid verification code')
-      else showBackupCodes({ verified: true })
+      else showBackupCodes()
     } catch {
       // The answer got lost, not necessarily the request
-      if (await readSession().catch(() => false)) showBackupCodes({ verified: true })
+      if (await readSession().catch(() => false)) showBackupCodes()
       else setError('Could not check the code. Please try again.')
     }
   }
@@ -230,7 +207,6 @@ export function TwoFactorManagementClient({
       if (result.error) {
         setError(result.error.message ?? 'Could not turn it off')
       } else {
-        unsaved.delete(userId.current)
         setIsEnabled(false)
         setPassword('')
         setStep('status')
@@ -238,6 +214,23 @@ export function TwoFactorManagementClient({
       }
     } catch {
       setError('Could not turn it off. Please try again.')
+    }
+  }
+
+  /** For someone who lost their codes, or left before they had saved them. The old ones stop working. */
+  async function renew() {
+    try {
+      const result = await getClient().twoFactor.generateBackupCodes({ password })
+      if (result.error) {
+        setError(result.error.message ?? 'Could not make new codes')
+      } else {
+        showApp(undefined)
+        setBackupCodes(result.data?.backupCodes ?? [])
+        setPassword('')
+        setStep('backup')
+      }
+    } catch {
+      setError('Could not make new codes. Please try again.')
     }
   }
 
@@ -258,21 +251,23 @@ export function TwoFactorManagementClient({
         setError('Could not find out whether this is on already. Please try again.')
         return
       }
-      if (on) return showBackupCodes({ verified: false })
-      unsaved.delete(userId.current)
       setStep('status')
       setVerificationCode('')
       showApp(undefined)
       setBackupCodes([])
+      if (!on) return
+      // Another tab or device finished a setup of its own, with other codes than these
+      setIsEnabled(true)
+      setError('This was turned on somewhere else in the meantime. If you don’t have its backup codes, make new ones.')
+      onEnabled?.()
     })
   }
 
   function handleBackupContinue() {
-    unsaved.delete(userId.current)
     setStep('status')
     showApp(undefined)
     setBackupCodes([])
-    onComplete?.()
+    if (passwordAction === 'enable') onComplete?.()
   }
 
   const isVerifying = step === 'setup' && actionLoading
@@ -327,14 +322,21 @@ export function TwoFactorManagementClient({
       state={loading ? '' : isEnabled ? 'On' : 'Off'}
       action={
         step === 'status' && !loading && (
-          <Button
-            buttonStyle="secondary"
-            size={buttonSmall}
-            margin={false}
-            onClick={() => askForPassword(isEnabled ? 'disable' : 'enable')}
-          >
-            {isEnabled ? 'Turn Off' : 'Turn On'}
-          </Button>
+          <div style={{ ...buttons, flexWrap: 'wrap' }}>
+            {isEnabled && (
+              <Button buttonStyle="secondary" size={buttonSmall} margin={false} onClick={() => askForPassword('renew')}>
+                New Backup Codes
+              </Button>
+            )}
+            <Button
+              buttonStyle="secondary"
+              size={buttonSmall}
+              margin={false}
+              onClick={() => askForPassword(isEnabled ? 'disable' : 'enable')}
+            >
+              {isEnabled ? 'Turn Off' : 'Turn On'}
+            </Button>
+          </div>
         )
       }
     >
@@ -345,7 +347,7 @@ export function TwoFactorManagementClient({
       {step === 'password' && (
         <div style={{ maxWidth: '400px' }}>
           <label htmlFor={`${id}password`} style={labelStyle}>
-            Your password, to turn it {passwordAction === 'disable' ? 'off' : 'on'}
+            Your password, to {{ enable: 'turn it on', disable: 'turn it off', renew: 'replace your backup codes' }[passwordAction]}
           </label>
           <input
             id={`${id}password`}
@@ -420,7 +422,7 @@ export function TwoFactorManagementClient({
           {/* Nobody has checked that the app works when the site turns this on without a code */}
           {appSetup}
           <p style={{ margin: `0 0 ${space(0.5)}`, color: color.text }}>
-            Save these backup codes. Each signs you in once if you lose your authenticator app.
+            Save these backup codes. Each signs you in once if you lose your authenticator app.{passwordAction === 'renew' && ' Your old codes no longer work.'}
           </p>
           <BackupCodes codes={backupCodes} />
           <Button buttonStyle="primary" size={buttonSmall} margin={false} onClick={handleBackupContinue}>
