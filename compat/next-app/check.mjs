@@ -45,6 +45,12 @@ try {
     for (const [visitor, headers] of Object.entries(visitors)) {
       const { status, html } = await page(path, headers)
       assert.equal(status, 200)
+      if (visitor === 'signedOut') {
+        // To the login and back, without a glimpse of the page
+        assert.ok(html.includes(`/admin/login?redirect=${encodeURIComponent(`/admin${path}`)}`), `${path} leads to the login`)
+        assert.ok(!html.includes(`"${content}"`) && !html.includes('"visibleEntities":{"collections"'), `${path} for ${visitor}`)
+        continue
+      }
       const seen = {
         content: html.includes(`"${content}"`),
         refusal: html.includes('"children":"Unauthorized, '),

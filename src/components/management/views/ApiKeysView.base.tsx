@@ -3,7 +3,7 @@ import type { AdminTemplate } from './adminTemplate.js'
 import { ApiKeysManagementClient, type OrganizationOption } from '../ApiKeysManagementClient.js'
 import { getApiKeyPermissionsConfig } from '../../../plugin/index.js'
 import { generateCollectionPermissions } from '../../../utils/generatePermissions.js'
-import { renderSecurityView } from './securityView.js'
+import { renderSecurityView, type Redirect } from './securityView.js'
 
 export type ApiKeysViewProps = AdminViewProps
 
@@ -57,8 +57,8 @@ async function getUserOrganizations(
  * API keys management view for Payload's admin panel. It names your collections and the
  * user's organizations, so it is only for people with access to the admin panel.
  */
-export async function renderApiKeysView(props: ApiKeysViewProps, DefaultTemplate: AdminTemplate) {
-  return renderSecurityView(props, DefaultTemplate, async ({ payload, user }) => (
+export async function renderApiKeysView(props: ApiKeysViewProps, DefaultTemplate: AdminTemplate, redirect: Redirect) {
+  return renderSecurityView(props, DefaultTemplate, redirect, async ({ payload, user }) => (
     <ApiKeysManagementClient
       // Pass the payload instance so the config resolves per-instance (not the
       // last-initialized plugin's).
