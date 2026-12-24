@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+There is no migration and no change to your config. If your site keeps its generated types in git, `payload generate:types` changes a few comments in them.
+
+### Changed
+
+- **Signing in leads back to the page you came from**: Someone who opened a page of the admin panel signed out, such as a link to one post, always landed on `afterLoginPath` after signing in. They now return to that page. This also holds for social sign-in and for emailed sign-in links, unless you set `socialCallbackURL` or `magicLinkCallbackURL`. Only pages inside your own admin panel are accepted, so nobody can use a login link to send people to another site.
+- **New accounts are told what happens next**: Signing up on the admin login ended with a red “Access Denied” when the new account had no admin role. It now says that the account was created and that an administrator has to give access.
+- **The security pages send signed-out visitors to the login** and back, like every other admin page, instead of showing “Unauthorized”. API keys and OAuth tokens are still refused there.
+- **Permissions a new API key can get**: The list leaves out collections nobody manages by hand: Better Auth's own (`apikeys` and `passkeys` were still in it), those whose slug starts with `payload-`, and those with `admin.hidden: true`. Your own `excludeCollections` replaces this list, as before. Keys that exist keep all their permissions, and the ones that disappeared from the list opened nothing in the collections this plugin makes. If your access rules ask for one of them, for example `requirePermission('payload-folders', 'read')`, set `excludeCollections` yourself, so that new keys can get it.
+- **The API keys page**: A key's permissions are a line or two instead of a badge for each. You choose when a key stops working from a list with “Never” in it, and every key says when it expires; before, the empty field looked like 30 days but meant never. The new key is shown with its name until you choose Done, Copy says that it copied, and errors are next to the button.
+- **Two-factor authentication and passkeys on a user's page** have headings, say On or Off, and can be left halfway with Cancel. The backup codes can be downloaded there too. The “Two Factor Enabled” checkbox, which said the same, only shows on the page of someone else.
+- **Deleting an API key or a passkey** asks in Payload's own dialog, by name. Turning off two-factor authentication only asks for the password.
+- **The lists under Auth** have plain descriptions and more useful columns: Sessions starts with whose session it is. “Apikeys” is called “All API Keys”, and “Two Factors” is called “Two-Factor Setups”. Slugs and fields are the same.
+- **The login form is there at once**, instead of after a page that says “Loading...”. Lists keep their rows while they load again.
+- Line icons instead of emoji on the login.
+
+### Fixed
+
+- **Headings on Payload 3** were as small as the text around them, because the plugin used font size variables that Payload 3 does not have. Text is 13 or 14 pixels and headings are 16 to 24 pixels now. If you gave `--font-size-small`, `--font-size-base`, `--font-size-h2`, `--font-size-h3` or `--font-size-h4` a value of your own, these pages no longer use it.
+- **Why an API key could not be created**: `POST /api-key/create` answered every refusal with status 500 and `{ error }`, which Better Auth's client does not read, so the page only said “Failed to create API key”. It now answers with Better Auth's own status, such as 400, and `{ message, code }`. `error` is still there.
+- **A password reset link without a token** showed a form that could not be sent. It now says that the link is not valid and leads to the login, where you can ask for a new one.
+
 ## [0.40.0] - 2026-12-23
 
 This list compares with 0.15.1. If you come from 0.15.2, you already have most of the security fixes: new for you are `requirePermission()` looking at the owner of a key (step 4 below), and fields with `input: false`.
