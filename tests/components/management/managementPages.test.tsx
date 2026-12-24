@@ -313,6 +313,18 @@ describe('two-factor authentication on the page of a user', () => {
     expect(view.onEnabled).toHaveBeenCalledTimes(1)
   })
 
+  it('never shows codes of a setup that was finished in another tab', async () => {
+    const view = open()
+    const input = await toCode(view)
+    view.server.on = true
+    await view.user.type(input, '123456{Enter}')
+    expect(await screen.findByText('On')).toBeInTheDocument()
+    expect(screen.queryByText('two-2')).toBeNull()
+    expect(view.twoFactor.verifyTotp).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/turned on somewhere else/)
+    expect(screen.getByRole('button', { name: 'New Backup Codes' })).toBeInTheDocument()
+  })
+
   it('stays where it is when Cancel cannot find out', async () => {
     const view = open()
     await toCode(view)

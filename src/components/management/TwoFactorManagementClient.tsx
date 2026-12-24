@@ -183,7 +183,20 @@ export function TwoFactorManagementClient({
     }
   }
 
+  /** Another tab or device finished a setup of its own, with other codes than the ones here. */
+  function forgetSetup() {
+    setStep('status')
+    setVerificationCode('')
+    showApp(undefined)
+    setBackupCodes([])
+    setIsEnabled(true)
+    setError('This was turned on somewhere else in the meantime. If you don’t have its backup codes, make new ones.')
+    onEnabled?.()
+  }
+
   async function verify() {
+    // Better Auth also accepts a code from the app when it is on already. That says nothing about the codes here.
+    if (await readSession().catch(() => false)) return forgetSetup()
     try {
       const result = await getClient().twoFactor.verifyTotp({ code: verificationCode })
       if (result.error) setError(result.error.message ?? 'Invalid verification code')
@@ -251,15 +264,11 @@ export function TwoFactorManagementClient({
         setError('Could not find out whether this is on already. Please try again.')
         return
       }
+      if (on) return forgetSetup()
       setStep('status')
       setVerificationCode('')
       showApp(undefined)
       setBackupCodes([])
-      if (!on) return
-      // Another tab or device finished a setup of its own, with other codes than these
-      setIsEnabled(true)
-      setError('This was turned on somewhere else in the meantime. If you don’t have its backup codes, make new ones.')
-      onEnabled?.()
     })
   }
 
