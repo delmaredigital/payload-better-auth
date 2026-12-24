@@ -121,8 +121,32 @@ describe('api-key endpoint guard — session reads are refresh-free', () => {
     }
     createApiKey.mockRejectedValueOnce(new APIError('BAD_REQUEST', { code: 'INVALID_NAME_LENGTH', message: 'Too long' }))
     expect(await create()).toEqual([400, { code: 'INVALID_NAME_LENGTH', message: 'Too long', error: 'Too long' }])
-    createApiKey.mockRejectedValueOnce(new Error('Database unavailable'))
-    expect(await create()).toEqual([500, { message: 'Database unavailable', error: 'Database unavailable' }])
+  })
+
+  it.each([
+    ['a database error', Object.assign(new Error('Failed query: insert into "apikeys" values ($1)\nparams: the-hashed-key'), { code: '23505' })],
+    // Others have errors with a status too, and some of theirs name fields and values
+    ['an error of something else', Object.assign(new Error('the-hashed-key'), { status: 400, statusCode: 400 })],
+    ['nothing at all', undefined],
+  ])('keeps %s on the server', async (_, error) => {
+    const { config, payload, createApiKey } = await setup(session())
+    createApiKey.mockRejectedValueOnce(error)
+    const response = await authEndpoint(config, 'post').handler(request(payload, 'POST', '/api/auth/api-key/create', { name: 'ci' }))
+    const sentence = 'The API key could not be created. Please try again.'
+    expect([response.status, await response.json()]).toEqual([500, { message: sentence, error: sentence }])
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('API key'), error)
+  })
+
+  it('says why to people who may not manage keys, as the client reads it', async () => {
+    const list = async ({ config, payload }: { config: Config; payload: object }) => {
+      const response = await authEndpoint(config, 'get').handler(request(payload, 'GET', '/api/auth/api-key/list'))
+      return [response.status, await response.json()]
+    }
+    expect(await list(await setup(vi.fn(async () => null)))).toEqual([401, { message: 'Unauthorized', error: 'Unauthorized' }])
+    const member = await setup(session())
+    ;(member.payload.findByID as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'u1', role: 'user' })
+    const reason = 'Forbidden: insufficient permissions to manage API keys'
+    expect(await list(member)).toEqual([403, { message: reason, error: reason }])
   })
 
   it('still rejects an unauthenticated caller before anything reaches Better Auth', async () => {
