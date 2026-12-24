@@ -54,6 +54,24 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
         expect(user).toMatchObject({ email: adminUser.email, apiKeyScopes: ['notes:read'] })
       })
 
+      it('opens nothing more with a permission for API keys or passkeys', async () => {
+        const slugs = ['apikeys', 'passkeys', 'sessions', 'accounts']
+        const permissions = Object.fromEntries(slugs.map((slug) => [slug, ['read', 'write']]))
+        const { json } = await admin.fetch('/auth/api-key/create', { body: { name: 'wide', permissions } })
+        const wide = { [header]: json.key }
+        for (const slug of slugs) {
+          const { docs } = await site.payload.find({ collection: slug, overrideAccess: true })
+          expect((await stranger().fetch(`/${slug}`, { headers: wide })).status, slug).toBe(403)
+          expect((await stranger().fetch(`/${slug}`, { headers: wide, body: { name: 'x' } })).status, slug).toBe(403)
+          for (const { id } of docs.slice(0, 1)) {
+            expect((await stranger().fetch(`/${slug}/${id}`, { method: 'DELETE', headers: wide })).status, slug).toBe(403)
+          }
+        }
+        for (const [path, body] of [['/api-key/list'], ['/api-key/create', { name: 'more' }], ['/passkey/list-user-passkeys']] as const) {
+          expect((await stranger().fetch(`/auth${path}`, { headers: wide, ...(body && { body }) })).status, path).toBe(403)
+        }
+      })
+
       it.each(['sessions', 'accounts', 'apikeys', 'members', 'users'])('does not read %s', async (slug) => {
         expect((await stranger().fetch(`/${slug}`, { headers: headers() })).status).toBe(403)
       })

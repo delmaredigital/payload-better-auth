@@ -27,8 +27,10 @@ export type PermissionDefinition = {
  */
 export type ApiKeyPermissionsConfig = {
   /**
-   * Collections to exclude from the permissions UI.
-   * @default ['sessions', 'verifications', 'accounts', 'twoFactors', 'apiKeys']
+   * Collections to leave out of the permissions a new key can get. A list of your
+   * own replaces the default one. Keys that exist keep their permissions.
+   * @default Better Auth's own collections, those whose slug starts with `payload-`,
+   * and those with `admin.hidden: true`
    */
   excludeCollections?: string[]
   /**
