@@ -1,7 +1,7 @@
 {
   "name": "@delmaredigital/payload-better-auth",
   "version": "0.41.0",
-  "description": "Better Auth adapter and plugins for Payload CMS",
+  "description": "Use Better Auth natively in Payload CMS: a thin adapter that keeps your standard Better Auth config, plugins and client",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",
