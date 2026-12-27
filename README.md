@@ -2,12 +2,12 @@
 
 **Better Auth, native to Payload.**
 
-A thin, transparent adapter between [Better Auth](https://better-auth.com) and [Payload](https://payloadcms.com). You write a standard Better Auth config, use Better Auth's own plugins and client API, and follow Better Auth's own docs. Payload is the database behind it.
+A thin, transparent adapter. Call `betterAuth()` with your usual options and plugins, and use Better Auth's own client. The adapter stores auth data in Payload collections, and your Payload access rules can read the signed-in user on `req.user`.
 
-- **It stays Better Auth.** You call `betterAuth()` yourself, with its own options. Nothing is renamed or wrapped in a second API.
-- **Better Auth's plugins work as they are.** Organizations, passkeys, two-factor, API keys, OAuth provider: enable one, and its Payload collections are generated from the Better Auth version you have installed. Only `nextCookies()` has to stay out. See [plugin compatibility](https://plugins.delmaredigital.com/docs/better-auth/guides/plugin-compatibility).
-- **It stays Payload.** Users, sessions and accounts are ordinary collections in your Payload database, on Postgres, SQLite or MongoDB. `req.user` and your access rules work as usual.
-- **One sign-in for your site and the admin.** The admin gets a login screen with the methods your Better Auth config turns on, in place of Payload's own. Screens to manage two-factor, passkeys and API keys are optional.
+- **It stays Better Auth.** There's no second auth API to learn: your config is a [Better Auth](https://better-auth.com) config, and Better Auth's docs apply.
+- **Bring your plugins.** Organizations, passkeys, two-factor, API keys, OAuth provider: pass the same options to `betterAuthCollections()` to generate Payload collections for their models. Leave out `nextCookies()`, because the plugin's endpoint already forwards cookies. See [plugin compatibility](https://plugins.delmaredigital.com/docs/better-auth/guides/plugin-compatibility).
+- **It stays Payload.** By default, users, sessions and accounts are ordinary collections in your Payload database, on Postgres, SQLite or MongoDB.
+- **One sign-in for your site and the admin.** With `disableLocalStrategy` on, the admin login shows the supported sign-in methods you've configured. Screens to manage two-factor, passkeys and API keys are optional.
 
 <p align="center">
   <a href="https://github.com/delmaredigital/dd-starter"><img src="https://img.shields.io/badge/Starter_Template-Use_This-blue?style=for-the-badge&logo=github&logoColor=white" alt="Starter Template - Use This"></a>
@@ -17,9 +17,11 @@ A thin, transparent adapter between [Better Auth](https://better-auth.com) and [
   <a href="https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fdelmaredigital%2Fdd-starter&project-name=my-payload-site&build-command=pnpm%20run%20ci&env=PAYLOAD_SECRET,BETTER_AUTH_SECRET&stores=%5B%7B%22type%22%3A%22integration%22%2C%22protocol%22%3A%22storage%22%2C%22productSlug%22%3A%22neon%22%2C%22integrationSlug%22%3A%22neon%22%7D%2C%7B%22type%22%3A%22blob%22%7D%5D"><img src="https://vercel.com/button" alt="Deploy with Vercel" height="32"></a>
 </p>
 
+<a id="documentation"></a>
+
 **Documentation:** [plugins.delmaredigital.com/docs/better-auth](https://plugins.delmaredigital.com/docs/better-auth) · [Overview](https://plugins.delmaredigital.com/better-auth) · [DeepWiki](https://deepwiki.com/delmaredigital/payload-better-auth)
 
-> ⚠️ **Upgrading from before 0.40?** Check the access rules of your users collection first: without them, any signed-in user can become an admin. See [Upgrade notes](#upgrade-notes).
+> ⚠️ **Upgrading from before 0.40?** Check two things first. Without access rules on your users collection, any signed-in user can become an admin. And rules that check `req.user.role` themselves also let in API keys and OAuth access tokens: use `isAdmin()`. See [Upgrade notes](#upgrade-notes).
 
 ## Install
 
@@ -265,7 +267,7 @@ See the [Payload 4 guide](https://plugins.delmaredigital.com/docs/better-auth/up
 
 ## Upgrade notes
 
-> ⚠️ **Upgrading to 0.40?** If your users collection has no `create`, `update` and `delete` rules, as in this README before 0.40, any signed-in user can make themselves an admin. Add [the rules below](#2-users-collection) and check who has the admin role. Also, `isAdmin()` and the other role helpers now refuse OAuth access tokens and API keys, which used to act with all rights of their owner. If your own rules check `req.user.role === 'admin'`, as this README once showed, those still let them in: use `isAdmin()`. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-40)
+> ⚠️ **Upgrading to 0.40?** If your users collection has no `create`, `update` and `delete` rules, as in this README before 0.40, any signed-in user can make themselves an admin. Add [the users collection rules](#2-users-collection) and check who has the admin role. Also, `isAdmin()` and the other role helpers now refuse OAuth access tokens and API keys, which used to act with all rights of their owner. If your own rules check `req.user.role === 'admin'`, as this README once showed, those still let them in: use `isAdmin()`. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-40)
 
 > ⚠️ **Upgrading to 0.15?** Upgrade Payload and your matching database adapter to 3.95.0 or later 3.x first. Earlier SQL adapters can report a failed commit as a successful save. Check your Node, Next.js and React versions before installing. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-15)
 
