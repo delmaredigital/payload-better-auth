@@ -210,6 +210,7 @@ function resolveSecretFields(
 }
 
 const denyFieldAccess = () => false
+const TWO_FACTOR_FLAG = 'twoFactorEnabled'
 
 /** Deny create/read/update on a field and hide it in the admin UI. */
 function lockField<T extends Field>(field: T): T {
@@ -615,6 +616,7 @@ function generateCollection(
     const field: Record<string, unknown> = {
       name: fieldName,
       type: fieldType,
+      ...(modelKey === 'user' && fieldKey === TWO_FACTOR_FLAG && { access: { update: denyFieldAccess } }),
       ...(saveToJWT !== undefined && { saveToJWT }),
     }
 
@@ -800,18 +802,22 @@ function collectFieldNames(fields: Field[], names: Set<string>): void {
  * `getExistingFieldNames`.
  */
 function withRoleFieldSaveToJWT(fields: Field[], roleField: string): Field[] {
+  return withField(fields, roleField, (field) =>
+    'saveToJWT' in field && field.saveToJWT !== undefined ? field : { ...field, saveToJWT: true } as Field
+  )
+}
+
+/** Update a document-level field, including one inside a presentational container. */
+function withField(fields: Field[], name: string, change: (field: Field) => Field): Field[] {
   let changed = false
   const next = fields.map((field) => {
-    if (
-      'name' in field &&
-      field.name === roleField &&
-      !('saveToJWT' in field && field.saveToJWT !== undefined)
-    ) {
-      changed = true
-      return { ...field, saveToJWT: true }
+    if ('name' in field && field.name === name) {
+      const updated = change(field)
+      changed ||= updated !== field
+      return updated
     }
     if (field.type === 'row' || field.type === 'collapsible') {
-      const inner = withRoleFieldSaveToJWT(field.fields, roleField)
+      const inner = withField(field.fields, name, change)
       if (inner !== field.fields) {
         changed = true
         return { ...field, fields: inner }
@@ -821,10 +827,9 @@ function withRoleFieldSaveToJWT(fields: Field[], roleField: string): Field[] {
     if (field.type === 'tabs') {
       let tabsChanged = false
       const tabs = field.tabs.map((tab) => {
-        // Named tabs namespace their children under tab.name — a role field
-        // there is not `user[roleField]`, so leave it alone.
+        // Named tabs store their children under tab.name.
         if ('name' in tab && tab.name) return tab
-        const inner = withRoleFieldSaveToJWT(tab.fields as Field[], roleField)
+        const inner = withField(tab.fields as Field[], name, change)
         if (inner !== tab.fields) {
           tabsChanged = true
           return { ...tab, fields: inner }
@@ -908,17 +913,16 @@ export function augmentCollectionWithMissingFields(
       } as Field)
     } else {
       const saveToJWT = configureSaveToJWT ? getSaveToJWT(modelKey, payloadFieldName, roleField) : undefined
-      // Fields managed exclusively by Better Auth should be read-only in the admin UI
-      const readOnlyFields = ['twoFactorEnabled']
-      const isReadOnly = readOnlyFields.includes(payloadFieldName)
+      const isTwoFactorFlag = modelKey === 'user' && fieldKey === TWO_FACTOR_FLAG
 
       const field: Record<string, unknown> = {
         name: payloadFieldName,
         type: fieldType,
         admin: {
           description: `Auto-added by Better Auth (${fieldKey})`,
-          ...(isReadOnly && { readOnly: true }),
+          ...((isTwoFactorFlag || payloadFieldName === TWO_FACTOR_FLAG) && { readOnly: true }),
         },
+        ...(isTwoFactorFlag && { access: { update: denyFieldAccess } }),
         ...(saveToJWT !== undefined && { saveToJWT }),
       }
 
@@ -948,10 +952,20 @@ export function augmentCollectionWithMissingFields(
 
   // The role field already existing on the consumer's collection means the
   // loop above skipped it; give it the same saveToJWT the generated field gets.
-  const fields =
+  let fields =
     modelKey === 'user' && configureSaveToJWT
       ? withRoleFieldSaveToJWT(collection.fields, roleField)
       : collection.fields
+
+  // Even an administrator's form can send an old value after Better Auth enabled 2FA.
+  // Keep a site's explicit rule and allow Better Auth's overrideAccess writes.
+  const flag = modelKey === 'user' && table.fields[TWO_FACTOR_FLAG]
+  if (flag) {
+    fields = withField(fields, flag.fieldName ?? TWO_FACTOR_FLAG, (field) => {
+      const access = 'access' in field ? field.access : undefined
+      return access?.update ? field : { ...field, access: { ...access, update: denyFieldAccess } } as Field
+    })
+  }
 
   // Return original if no fields to add and none patched
   if (missingFields.length === 0 && fields === collection.fields) {

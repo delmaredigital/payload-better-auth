@@ -253,6 +253,60 @@ describe('sites that differ', () => {
   }
   afterAll(() => Promise.all(sites.map((site) => site.payload.destroy())))
 
+  it.each([
+    ['generated', 'twoFactorEnabled'],
+    ['site-defined', 'twoFactorEnabled'],
+    ['generated', 'mfaEnabled'],
+    ['site-defined', 'mfaEnabled'],
+  ])('keeps two-factor enabled when saving a user (%s field named %s)', async (source, name) => {
+    const site = await start('serial', {
+      twoFactorOptions: { schema: { user: { fields: { twoFactorEnabled: name } } } },
+      usersFields: source === 'generated' ? [] : [{
+        type: 'tabs',
+        tabs: [{ label: 'Account', fields: [{
+          type: 'collapsible', label: 'Security', fields: [{
+            type: 'row', fields: [{ name, type: 'checkbox', defaultValue: false }],
+          }],
+        }] }],
+      }],
+    })
+    const admin = site.browser()
+    const { id } = await admin.signUp('admin')
+    const path = `/users/${id}`
+    const read = async () => (await admin.fetch(path)).json
+    const form = await read()
+    expect(form).toMatchObject({ role: 'admin', [name]: false })
+
+    // Checking the box in a form cannot enrol someone either.
+    expect((await admin.fetch(path, { method: 'PATCH', body: { [name]: true } })).status).toBe(200)
+    expect(await read()).toMatchObject({ [name]: false })
+    const enabled = await admin.fetch('/auth/two-factor/enable', { body: { password: PASSWORD } })
+    expect(enabled.status).toBe(200)
+    expect((await admin.fetch('/auth/two-factor/verify-totp', { body: { code: totpCode(enabled.json.totpURI) } })).status).toBe(200)
+    expect(await read()).toMatchObject({ [name]: true })
+
+    expect((await admin.fetch(path, { method: 'PATCH', body: { ...form, name: 'New name' } })).status).toBe(200)
+    expect(await read()).toMatchObject({ name: 'New name', [name]: true })
+
+    expect((await admin.fetch('/auth/two-factor/disable', { body: { password: PASSWORD } })).status).toBe(200)
+    expect(await read()).toMatchObject({ [name]: false })
+    await site.payload.update({ collection: 'users', id, data: { [name]: true }, overrideAccess: true })
+    expect(await read()).toMatchObject({ [name]: true })
+  }, 60_000)
+
+  it("honours the site's own update rule for the two-factor field", async () => {
+    const update = vi.fn(() => true)
+    const site = await start('serial', {
+      usersFields: [{ name: 'twoFactorEnabled', type: 'checkbox', defaultValue: false, access: { update } }],
+    })
+    const admin = site.browser()
+    const { id } = await admin.signUp('admin')
+    const path = `/users/${id}`
+    expect((await admin.fetch(path, { method: 'PATCH', body: { twoFactorEnabled: true } })).status).toBe(200)
+    expect(update).toHaveBeenCalled()
+    expect((await admin.fetch(path)).json.twoFactorEnabled).toBe(true)
+  })
+
   it('makes one administrator when many people sign up first at the same moment', async () => {
     for (let round = 0; round < 3; round++) {
       const site = await start('serial')

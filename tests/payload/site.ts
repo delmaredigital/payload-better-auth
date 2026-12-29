@@ -129,11 +129,12 @@ type SiteOptions = {
   session?: BetterAuthOptions['session']
   secondaryStorage?: BetterAuthOptions['secondaryStorage']
   usersFields?: CollectionConfig['fields']
+  twoFactorOptions?: Parameters<typeof twoFactor>[0]
 }
 
 export async function startSite(idType: IDType, {
   usersAccess = quickStartAccess, usersHooks, collections, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
-  transactions, session, secondaryStorage, usersFields = [],
+  transactions, session, secondaryStorage, usersFields = [], twoFactorOptions,
 }: SiteOptions = {}) {
   const betterAuthOptions = {
     user: {
@@ -146,7 +147,7 @@ export async function startSite(idType: IDType, {
     rateLimit: { enabled: false },
     plugins: [
       organization(),
-      twoFactor(),
+      twoFactor(twoFactorOptions),
       apiKey(apiKeyConfigs ?? { apiKeyHeaders: ['x-api-key', 'x-partner-key'], enableSessionForAPIKeys: true, rateLimit: { enabled: false } }),
       passkey({ rpID: 'localhost', rpName: 'Test', origin: ORIGIN }),
       ...plugins,
