@@ -65,14 +65,59 @@ describe.each(['serial', 'uuid'] as IDType[])('a site with %s ids', (idType) => 
       expect((await site.payload.auth({ headers: new Headers() })).user).toBeNull()
     })
 
-    it('stops working when the session is revoked or expired', async () => {
+    async function withSession(name: string, state: 'deleted' | 'expired' | 'due for renewal') {
       const browser = site.browser()
-      const user = await browser.signUp('revoked')
-      const { docs: [session] } = await site.payload.find({ collection: 'sessions', where: { user: { equals: user.id } }, depth: 0, overrideAccess: true })
-      await site.payload.update({
-        collection: 'sessions', id: session.id, data: { expiresAt: '2001-01-01T00:00:00.000Z' }, overrideAccess: true,
-      })
+      const { email, id } = await browser.signUp(name)
+      expect(browser.cookie).toContain('better-auth.session_token=')
+      const where = { user: { equals: id } }
+      if (state === 'deleted') {
+        await site.payload.delete({ collection: 'sessions', where, overrideAccess: true })
+      } else {
+        const expiresAt = new Date(Date.now() + (state === 'expired' ? -60_000 : 60_000)).toISOString()
+        await site.payload.update({ collection: 'sessions', where, data: { expiresAt }, overrideAccess: true })
+      }
+      return { browser, email }
+    }
+
+    const signIn = (browser: Browser, email: string, password = PASSWORD) =>
+      browser.fetch('/auth/sign-in/email', { body: { email, password } })
+
+    it.each(['deleted', 'expired'] as const)('signs in on the first try after the session was %s', async (state) => {
+      const { browser, email } = await withSession(state, state)
+      expect((await signIn(browser, email)).status).toBe(200)
+      expect((await browser.fetch('/users/me')).json.user).toMatchObject({ email })
+    })
+
+    it('clears an ended session after a wrong password', async () => {
+      const { browser, email } = await withSession('wrong-password', 'deleted')
+      expect((await signIn(browser, email, 'wrong password')).status).toBe(401)
+      expect(browser.cookie).not.toContain('better-auth.session_token=')
+    })
+
+    it('clears an expired session on /users/me', async () => {
+      const { browser } = await withSession('signed-out', 'expired')
       expect((await browser.fetch('/users/me')).json.user).toBeNull()
+      expect(browser.cookie).not.toContain('better-auth.session_token=')
+    })
+
+    it('signs in as the other user when the old session is due for renewal', async () => {
+      const { browser } = await withSession('switching', 'due for renewal')
+      expect((await signIn(browser, memberUser.email)).status).toBe(200)
+      expect((await browser.fetch('/users/me')).json.user).toMatchObject({ email: memberUser.email })
+    })
+
+    it('clears the cookie on sign-out when the session is due for renewal', async () => {
+      const { browser } = await withSession('leaving', 'due for renewal')
+      expect((await browser.fetch('/auth/sign-out', { body: {} })).status).toBe(200)
+      expect(browser.cookie).not.toContain('better-auth.session_token=')
+    })
+
+    it('delivers the renewed cookie on /auth/ok', async () => {
+      expect((await anonymous.fetch('/auth/ok')).headers.getSetCookie()).toEqual([])
+      const { browser } = await withSession('staying', 'due for renewal')
+      const { status, headers } = await browser.fetch('/auth/ok')
+      expect(status).toBe(200)
+      expect(headers.getSetCookie()).toContainEqual(expect.stringMatching(/^better-auth\.session_token=.+;.*Max-Age=[1-9]/i))
     })
   })
 

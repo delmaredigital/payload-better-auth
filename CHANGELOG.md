@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Saving a user could turn two-factor authentication off.** If an administrator opened their user page, enabled two-factor authentication and then pressed Save, the form could write its old value back. Their next sign-in would only ask for a password. Saving a user in the admin panel or through the REST or GraphQL API now leaves the two-factor setting alone, including when an administrator saves. If your site defines its own field, its `access.update` rule still applies. Better Auth and code using `overrideAccess: true` can still change the setting. No migration is needed.
 - **Check your administrators.** Under Auth, open Two Factors and look for each administrator's record. If “Verified” is checked there but “Two Factor Enabled” is unchecked on their user page, delete that two-factor record and have them set up two-factor authentication again.
 
+### Fixed
+
+- **Signing in after a session ended** could take two tries even with the right password. The first try now signs you in. If your old session was due for renewal, switching accounts now leaves you signed in as the person you chose, and signing out clears the session cookie.
+
 ## [0.15.2] - 2026-12-23
 
 Security fixes. The database schema and the versions you need of Payload, Better Auth and Next.js stay the same.

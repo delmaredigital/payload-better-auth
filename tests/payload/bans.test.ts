@@ -9,7 +9,7 @@ import { admin as adminPlugin, bearer } from 'better-auth/plugins'
 import { withoutBannedSession } from '../../src/utils/ban.js'
 import { oauthPlugins } from './oauthApp.js'
 import type { CollectionBeforeChangeHook } from 'payload'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getServerSession, getServerUser, isAdmin, isAdminOrSelf } from '../../src/index.js'
 import { PASSWORD, startSite, type Browser, type IDType } from './site.js'
 
@@ -73,11 +73,35 @@ describe.each(['serial', 'uuid'] as IDType[])('a ban with %s ids', (idType) => {
   }, 120_000)
 })
 
-describe('a ban', () => {
-  it('counts at once, though the cookie holds an older copy of the user', async () => {
-    const { site, admin, person } = await start('serial', {
+describe('a site with the session cookie cache', () => {
+  let cached: Awaited<ReturnType<typeof start>>
+  beforeAll(async () => {
+    cached = await start('serial', {
+      cookies: { session_data: { name: 'site.session_data.2' } },
       plugins: [adminPlugin(), bearer(), ...oauthPlugins()], session: { cookieCache: { enabled: true, maxAge: 300 } },
     })
+  })
+
+  it('keeps only the new account’s cache when the old one needs numbered cookies', async () => {
+    const { site, adminUser, person } = cached
+    const { browser, user } = await person()
+    await site.payload.update({ collection: 'users', id: user.id, data: { name: 'x'.repeat(6000) }, overrideAccess: true })
+
+    // The short-lived cache has gone, but the session token is still in the browser.
+    const headers = { cookie: browser.cookie.split('; ').find((cookie) => cookie.startsWith('better-auth.session_token='))! }
+    const probe = await site.browser().fetch('/auth/ok', { headers })
+    expect(probe.headers.getSetCookie()).toContainEqual(expect.stringMatching(/^site\.session_data\.2\.1=./))
+
+    const next = site.browser()
+    const signIn = await next.fetch('/auth/sign-in/email', { headers, body: { email: adminUser.email, password: PASSWORD } })
+    expect(signIn.status).toBe(200)
+    expect(next.cookie).toContain('site.session_data.2=')
+    expect(next.cookie.match(/site\.session_data\.2\.\d+=/g)).toBeNull()
+    expect((await next.fetch('/users/me')).json.user.email).toBe(adminUser.email)
+  })
+
+  it('counts a ban at once, though the cookie holds an older copy of the user', async () => {
+    const { site, admin, person } = cached
     const { browser, user } = await person()
     const other = await person()
     await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { role: 'admin' } })
@@ -124,7 +148,9 @@ describe('a ban', () => {
     await admin.fetch('/auth/admin/ban-user', { body: { userId: String(thirdUser.id) } })
     expect((await third.fetch('/auth/update-user', { body: { name: 'Still here' } })).status).toBe(401)
   }, 60_000)
+})
 
+describe('a ban', () => {
   it("takes only the session out of the cookies, whatever that is called, and only a banned person's", async () => {
     const banned = { id: 1, banned: true }
     const make = async (options: BetterAuthOptions, user: object = banned) => {
