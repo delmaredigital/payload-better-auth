@@ -5,11 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.15.3] - 2026-12-29
 
 ### Security
 
-- **Saving a user could turn two-factor authentication off.** If an administrator opened their user page, enabled two-factor authentication and then pressed Save, the form could write its old value back. Their next sign-in would only ask for a password. Saving a user in the admin panel or through the REST or GraphQL API now leaves the two-factor setting alone, including when an administrator saves. If your site defines its own field, its `access.update` rule still applies. Better Auth and code using `overrideAccess: true` can still change the setting. No migration is needed.
+- **Saving a user could turn two-factor authentication off.** If an administrator opened their user page, enabled two-factor authentication and then pressed Save, the form could write its old value back. Their next sign-in would only ask for a password. Saving a user in the admin panel or through the REST or GraphQL API now leaves the two-factor setting alone, including when an administrator saves. This also covers a `twoFactorEnabled` field of your own, even without Better Auth's two-factor plugin: if people should change it by saving a user, give the field an `access.update` rule, which then decides. Better Auth and code using `overrideAccess: true` can still change the setting. No migration is needed.
 - **Check your administrators.** Under Auth, open Two Factors and look for each administrator's record. If “Verified” is checked there but “Two Factor Enabled” is unchecked on their user page, delete that two-factor record and have them set up two-factor authentication again.
 
 ### Fixed
