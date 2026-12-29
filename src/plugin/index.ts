@@ -12,6 +12,7 @@ import type {
   BasePayload,
   Endpoint,
   PayloadHandler,
+  PayloadRequest,
   Config,
 } from 'payload'
 import type { betterAuth, BetterAuthOptions } from 'better-auth'
@@ -398,6 +399,24 @@ async function handleApiKeyCreate(
   }
 }
 
+// Payload appends req.responseHeaders last. A session check must not overwrite the endpoint's cookies.
+function keepEndpointCookies(req: PayloadRequest, response: Response): void {
+  const pending = req.responseHeaders
+  if (!pending?.has('set-cookie') || !response.headers.has('set-cookie')) return
+
+  const cookieNames = (line: string) => {
+    const name = line.split('=', 1)[0].trim()
+    return [name, name.replace(/\.(?:0|[1-9]\d*)$/, '')]
+  }
+  const names = new Set(response.headers.getSetCookie().flatMap(cookieNames))
+  const headers = new Headers(pending)
+  headers.delete('set-cookie')
+  for (const cookie of pending.getSetCookie()) {
+    if (!cookieNames(cookie).some((name) => names.has(name))) headers.append('set-cookie', cookie)
+  }
+  req.responseHeaders = headers
+}
+
 /**
  * Creates the auth endpoint handler that proxies requests to Better Auth.
  */
@@ -595,6 +614,7 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
         const session = (await response.clone().json().catch(() => null)) as Parameters<typeof peopleBehind>[0]
         if ((await isAnyBanned(req.payload, auth, peopleBehind(session))) || !(await isPersonsKey(auth, session))) return Response.json(null)
       }
+      keepEndpointCookies(req, response)
       return response
     } catch (error) {
       console.error('[better-auth] Endpoint handler error:', error)

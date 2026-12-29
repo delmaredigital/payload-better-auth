@@ -126,6 +126,7 @@ type SiteOptions = {
   transactions?: boolean
   additionalFields?: NonNullable<NonNullable<BetterAuthOptions['user']>['additionalFields']>
   apiKeyConfigs?: Parameters<typeof apiKey>[0]
+  cookies?: NonNullable<BetterAuthOptions['advanced']>['cookies']
   session?: BetterAuthOptions['session']
   secondaryStorage?: BetterAuthOptions['secondaryStorage']
   usersFields?: CollectionConfig['fields']
@@ -133,7 +134,7 @@ type SiteOptions = {
 
 export async function startSite(idType: IDType, {
   usersAccess = quickStartAccess, usersHooks, collections, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
-  transactions, session, secondaryStorage, usersFields = [],
+  transactions, cookies, session, secondaryStorage, usersFields = [],
 }: SiteOptions = {}) {
   const betterAuthOptions = {
     user: {
@@ -198,7 +199,7 @@ export async function startSite(idType: IDType, {
         createAuth: (payload) => betterAuth({
           ...betterAuthOptions,
           database: payloadAdapter({ payloadClient: payload }),
-          advanced: { database: { generateId: idType } },
+          advanced: { cookies, database: { generateId: idType } },
           baseURL: ORIGIN,
           secret: 'better-auth-secret-for-the-integration-tests',
           trustedOrigins: [ORIGIN],

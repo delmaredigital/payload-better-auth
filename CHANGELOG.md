@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Signing in after a session ended** could take two tries even with the right password. The first try now signs you in. If your old session was due for renewal, switching accounts now leaves you signed in as the person you chose, and signing out clears the session cookie.
+
 ## [0.41.0] - 2026-12-24
 
 There is no migration and no change to your config. If your site keeps its generated types in git, `payload generate:types` changes a few comments in them.
