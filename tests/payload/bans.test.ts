@@ -77,9 +77,23 @@ describe('a site with the session cookie cache', () => {
   let cached: Awaited<ReturnType<typeof start>>
   beforeAll(async () => {
     cached = await start('serial', {
-      cookies: { session_data: { name: 'site.session_data.2' } },
+      cookies: { session_token: { name: 'site.1' }, session_data: { name: 'site.2' }, account_data: { name: 'site' } },
       plugins: [adminPlugin(), bearer(), ...oauthPlugins()], session: { cookieCache: { enabled: true, maxAge: 300 } },
     })
+  })
+
+  const tokenOnly = (browser: Browser) => ({ cookie: browser.cookie.split('; ').find((cookie) => cookie.startsWith('site.1='))! })
+
+  it('delivers the renewed site.1 token alongside the site.2 cache', async () => {
+    const { site, person } = cached
+    const { browser, user } = await person()
+    await site.payload.update({
+      collection: 'sessions', where: { user: { equals: user.id } },
+      data: { expiresAt: new Date(Date.now() + 60_000).toISOString() }, overrideAccess: true,
+    })
+    const { status, headers } = await browser.fetch('/auth/get-session', { headers: tokenOnly(browser) })
+    expect(status).toBe(200)
+    expect(headers.getSetCookie().map((line) => line.split('=', 1)[0]).sort()).toEqual(['site.1', 'site.2'])
   })
 
   it('keeps only the new account’s cache when the old one needs numbered cookies', async () => {
@@ -88,15 +102,15 @@ describe('a site with the session cookie cache', () => {
     await site.payload.update({ collection: 'users', id: user.id, data: { name: 'x'.repeat(6000) }, overrideAccess: true })
 
     // The short-lived cache has gone, but the session token is still in the browser.
-    const headers = { cookie: browser.cookie.split('; ').find((cookie) => cookie.startsWith('better-auth.session_token='))! }
+    const headers = tokenOnly(browser)
     const probe = await site.browser().fetch('/auth/ok', { headers })
-    expect(probe.headers.getSetCookie()).toContainEqual(expect.stringMatching(/^site\.session_data\.2\.1=./))
+    expect(probe.headers.getSetCookie()).toContainEqual(expect.stringMatching(/^site\.2\.1=./))
 
     const next = site.browser()
     const signIn = await next.fetch('/auth/sign-in/email', { headers, body: { email: adminUser.email, password: PASSWORD } })
     expect(signIn.status).toBe(200)
-    expect(next.cookie).toContain('site.session_data.2=')
-    expect(next.cookie.match(/site\.session_data\.2\.\d+=/g)).toBeNull()
+    expect(next.cookie).toContain('site.2=')
+    expect(next.cookie.match(/site\.2\.\d+=/g)).toBeNull()
     expect((await next.fetch('/users/me')).json.user.email).toBe(adminUser.email)
   })
 
@@ -107,7 +121,7 @@ describe('a site with the session cookie cache', () => {
     await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { role: 'admin' } })
     expect((await browser.fetch('/auth/get-session?disableCookieCache=true')).json.user.role).toBe('admin')
     expect(await signedIn(site, browser)).toEqual(everywhere)
-    expect(browser.cookie).toContain('session_data')
+    expect(browser.cookie).toContain('site.2=')
     const cookie = browser.cookie
 
     const requests: Array<[string, object?]> = [
@@ -130,7 +144,7 @@ describe('a site with the session cookie cache', () => {
     for (const [path, body] of requests) expect((await site.browser().fetch(path, { ...(body && { body }), headers: { cookie } })).status, path).not.toBe(401)
 
     await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { banned: true } })
-    const token = decodeURIComponent(/session_token=([^;]+)/.exec(cookie)![1])
+    const token = decodeURIComponent(/site\.1=([^;]+)/.exec(cookie)![1])
     for (const [path, body] of requests) {
       for (const extra of [{}, { authorization: `Bearer ${token}` }]) {
         const { status, headers } = await site.browser().fetch(path, { ...(body && { body }), headers: { cookie, ...extra } })
