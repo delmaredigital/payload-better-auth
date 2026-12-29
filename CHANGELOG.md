@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.41.1] - 2026-12-29
 
 ### Fixed
 
@@ -111,6 +111,17 @@ If you are no OAuth provider and don't set `enableSessionForAPIKeys`, only step 
 
   There is no schema change from the plugin. A database last migrated on beta.13 or earlier needs Payload's own row ID migration.
 - **From Payload 3 to Payload 4**, follow the [Payload 4 guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/payload-4). On Postgres and SQLite, Payload's row ID migration must come before any other. Set `versions: false` and `authorship: false` on the users collection you define yourself; the plugin already does so on the ones it generates.
+
+## [0.15.3] - 2026-12-29
+
+### Security
+
+- **Saving a user could turn two-factor authentication off.** If an administrator opened their user page, enabled two-factor authentication and then pressed Save, the form could write its old value back. Their next sign-in would only ask for a password. Saving a user in the admin panel or through the REST or GraphQL API now leaves the two-factor setting alone, including when an administrator saves. This also covers a `twoFactorEnabled` field of your own, even without Better Auth's two-factor plugin: if people should change it by saving a user, give the field an `access.update` rule, which then decides. Better Auth and code using `overrideAccess: true` can still change the setting. No migration is needed.
+- **Check your administrators.** Under Auth, open Two Factors and look for each administrator's record. If “Verified” is checked there but “Two Factor Enabled” is unchecked on their user page, delete that two-factor record and have them set up two-factor authentication again.
+
+### Fixed
+
+- **Signing in after a session ended** could take two tries even with the right password. The first try now signs you in. If your old session was due for renewal, switching accounts now leaves you signed in as the person you chose, and signing out clears the session cookie.
 
 ## [0.15.2] - 2026-12-23
 
