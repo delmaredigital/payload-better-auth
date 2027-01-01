@@ -1,13 +1,17 @@
 # @delmaredigital/payload-better-auth
 
-**Better Auth, native to Payload.**
+**Bring Better Auth to Payload.**
 
-A thin, transparent adapter. Call `betterAuth()` with your usual options and plugins, and use Better Auth's own client. The adapter stores auth data in Payload collections, and your Payload access rules can read the signed-in user on `req.user`.
+Offer everything from email and password to passkeys and single sign-on, with one account for your site and admin panel.
 
-- **It stays Better Auth.** There's no second auth API to learn: your config is a [Better Auth](https://better-auth.com) config, and Better Auth's docs apply.
-- **Bring your plugins.** Organizations, passkeys, two-factor, API keys, OAuth provider: pass the same options to `betterAuthCollections()` to generate Payload collections for their models. Leave out `nextCookies()`, because the plugin's endpoint already forwards cookies. See [plugin compatibility](https://plugins.delmaredigital.com/docs/better-auth/guides/plugin-compatibility).
-- **It stays Payload.** By default, users, sessions and accounts are ordinary collections in your Payload database, on Postgres, SQLite or MongoDB.
-- **One sign-in for your site and the admin.** With `disableLocalStrategy` on, the admin login shows the supported sign-in methods you've configured. Screens to manage two-factor, passkeys and API keys are optional.
+- **Choose how people sign in.** Email and password, Google and other social logins, single sign-on, passkeys, email links or email codes. Add two-factor for extra protection.
+- **Get a login page that matches your setup.** The Payload admin login shows the methods you enable, with separate settings for passkeys and social buttons. Screens for managing two-factor, passkeys and API keys are included.
+- **Build for teams and integrations.** Let people create organizations and invite members. Issue API keys with specific permissions, or let other apps sign in through yours.
+- **Decide who can do what.** Write Payload access rules based on the signed-in user, their role or an API key's permissions.
+- **Keep your data in your own database.** Users and sessions live in Payload, on Postgres, SQLite or MongoDB. Add a Better Auth plugin, even one you wrote, and its collections are created for you.
+- **Use the [Better Auth](https://better-auth.com) you already know.** Same configuration, plugins, client and docs, so your coding agent can get to work without learning another API.
+
+Leave out Better Auth's `nextCookies()` plugin, because this one already handles cookies. See [plugin compatibility](https://plugins.delmaredigital.com/docs/better-auth/guides/plugin-compatibility).
 
 <p align="center">
   <a href="https://github.com/delmaredigital/dd-starter"><img src="https://img.shields.io/badge/Starter_Template-Use_This-blue?style=for-the-badge&logo=github&logoColor=white" alt="Starter Template - Use This"></a>
