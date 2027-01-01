@@ -113,6 +113,20 @@ describe('the warning about an open users collection', () => {
   it('leaves collections alone that do not sign in with Better Auth', async () => {
     expect(await warnings(closed, [role], { collections: [{ slug: 'users', auth: true, fields: [] }] })).toBe('')
   })
+
+  it('only probes a subscriber role when a field or strategy can supply one', async () => {
+    const scope = { userSlug: 'staff' }
+    const staff = {
+      slug: 'staff', auth: { strategies: [betterAuthStrategy()] }, fields: [role], versions: false,
+      access: { read: isAdminOrSelf(scope), update: canUpdateOwnFields(scope), create: isAdmin(), delete: isAdmin() },
+    }
+    const check = (auth: CollectionConfig['auth']) => warnings({}, [], {
+      admin: { user: 'staff' }, collections: [staff, { slug: 'subscribers', auth, fields: [] }],
+    })
+    expect(await check(true)).toBe('')
+    expect(await check({ strategies: [{ name: 'external', authenticate: async () => ({ user: null }) }] }))
+      .toContain('to use: create, delete.')
+  })
 })
 
 describe('the warning about Better Auth role input', () => {

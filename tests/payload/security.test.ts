@@ -10,6 +10,7 @@ import {
   allowSessionOrPermission, canUpdateOwnFields, createSessionHelpers, getServerSession, getServerUser, isAdmin, isAdminOrSelf, requireApiKey, requirePermission,
 } from '../../src/index.js'
 import { createPasskeyDevice } from './passkeyDevice.js'
+import { onPayload4 } from '../setup/major.js'
 import { ORIGIN, PASSWORD, startSite, totpCode, type Browser, type IDType } from './site.js'
 
 type Site = Awaited<ReturnType<typeof startSite>>
@@ -334,7 +335,7 @@ describe('sites that differ', () => {
       usersAccess: { read: isAdminOrSelf(scope), update: canUpdateOwnFields(scope), create: isAdmin(scope), delete: isAdmin(scope) },
       collections: {
         customizeCollection: (model, collection) => {
-          if (model === 'organization') return { ...collection, access: { read: () => true } }
+          if (model === 'organization') return { ...collection, versions: true, access: { read: () => true } }
           if (model === 'session') return { ...collection, versions: true }
           return collection
         },
@@ -349,6 +350,7 @@ describe('sites that differ', () => {
     const first = await staff.signUp('first')
     const visitor = site.browser()
     expect((await visitor.fetch('/organizations')).status).toBe(200)
+    expect((await visitor.fetch('/organizations/versions')).status).toBe(onPayload4 ? 200 : 403)
     expect((await visitor.fetch('/sessions')).status).toBe(403)
     const email = 'customer@example.test'
     const customer = await site.payload.create({ collection: 'customers', overrideAccess: true, data: { email, password: PASSWORD, role: 'admin' } })
@@ -356,11 +358,25 @@ describe('sites that differ', () => {
     const signedIn = site.browser()
     expect((await signedIn.fetch('/customers/login', { body: { email, password: PASSWORD } })).status).toBe(200)
     expect((await signedIn.fetch('/customers/me?depth=0')).json.user.collection).toBe('customers')
-    for (const path of ['/users', `/users/${first.id}`, '/sessions', '/sessions/versions', '/organizations']) {
+    for (const path of ['/users', `/users/${first.id}`, '/sessions', '/sessions/versions', '/organizations', '/organizations/versions']) {
       expect((await signedIn.fetch(path)).status, path).toBe(403)
       expect((await staff.fetch(path)).status, path).toBe(200)
     }
     expect((await signedIn.fetch(`/users/${first.id}`, { method: 'PATCH', body: { name: 'first' } })).status).toBe(403)
+
+    const member = site.browser()
+    await member.signUp('member')
+    const body = { name: 'Club', slug: 'club' }
+    expect((await signedIn.fetch('/organizations', { body })).status).toBe(403)
+    const created = await member.fetch('/organizations', { body })
+    expect(created.status).toBe(201)
+    const path = `/organizations/${created.json.doc.id}`
+    const update = { method: 'PATCH', body: { name: 'New club' } }
+    expect((await signedIn.fetch(path, update)).status).toBe(403)
+    expect((await member.fetch(path, update)).json.doc.name).toBe('New club')
+    expect((await member.fetch('/organizations/versions')).status).toBe(200)
+    expect((await signedIn.fetch(path, { method: 'DELETE' })).status).toBe(403)
+    expect((await member.fetch(path, { method: 'DELETE' })).status).toBe(200)
   })
 
   it('warns at startup and keeps serving profiles when the role accepts input', async () => {

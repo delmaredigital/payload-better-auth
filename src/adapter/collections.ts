@@ -5,6 +5,7 @@
  */
 
 import type {
+  Access,
   Config,
   CollectionConfig,
   Field,
@@ -52,8 +53,8 @@ export type BetterAuthCollectionsOptions = {
    * Custom access control for generated collections.
    * By default, only admins can read/delete, and create/update are disabled.
    * An operation you leave out is for administrators. API keys and OAuth tokens
-   * require an explicit rule in customizeCollection. All rules are scoped to
-   * identities from the Better Auth users collection.
+   * are refused by these defaults. A site can replace them in customizeCollection.
+   * Signed-in users must belong to the Better Auth users collection.
    */
   access?: CollectionConfig['access']
 
@@ -676,7 +677,7 @@ function generateCollection(
       group: adminGroup,
       ...text.admin,
     },
-    access: restrictAccess(customAccess ? withDefaults(customAccess) : defaultAccess, isSessionUser),
+    access: restrictAccess(customAccess ? withDefaults(customAccess, isAdmin()) : defaultAccess, isSessionUser),
     fields,
     ...(indexes.length > 0 && { indexes }),
     timestamps: true,
@@ -698,15 +699,12 @@ function generateCollection(
 
 type CollectionAccess = NonNullable<CollectionConfig['access']>
 
-/**
- * Payload opens an operation without a rule to every signed-in user, which these
- * collections can't afford. A site with rules of its own keeps what its administrators
- * could do there.
- */
-function withDefaults(access: CollectionAccess): CollectionAccess {
+function withDefaults(access: CollectionAccess, fallback: Access): CollectionAccess {
   const given = Object.entries(access).filter(([, rule]) => rule !== undefined)
-  return { read: isAdmin(), create: isAdmin(), update: isAdmin(), delete: isAdmin(), ...Object.fromEntries(given) }
+  return { read: fallback, create: fallback, update: fallback, delete: fallback, ...Object.fromEntries(given) }
 }
+
+const signedIn: Access = ({ req }) => Boolean(req.user)
 
 // Server-supplied documents can lack the collection attached by HTTP authentication.
 function matchesUserCollection(user: PayloadRequest['user'], slug: string): boolean {
@@ -1153,9 +1151,9 @@ export function betterAuthCollections(
         collection = customizeCollection(modelKey, collection)
       }
 
-      // A site can replace access or enable versions in customizeCollection.
-      const rules = withDefaults(collection.access ?? {})
-      if (payloadMajor === 3 && collection.versions && !rules.readVersions) rules.readVersions = isAdmin()
+      // Scope even the operations the site left to Payload. On v4, version reads inherit read.
+      const rules = withDefaults(collection.access ?? {}, signedIn)
+      if (payloadMajor === 3 && collection.versions && !rules.readVersions) rules.readVersions = signedIn
       generatedCollections.push({ ...collection, access: restrictAccess(rules, user => matchesUserCollection(user, usersSlug)) })
     }
 

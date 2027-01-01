@@ -56,13 +56,17 @@ const madeUpIDs = ({ db }: BasePayload) => db.defaultIDType === 'number'
   : ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
 
 /** Someone who doesn't exist, with this role in whichever shape the site stores roles. */
-function madeUpUser(payload: BasePayload, { flattenedFields, slug }: SanitizedCollectionConfig, role?: string) {
+function madeUpUser(payload: BasePayload, { auth, flattenedFields, slug }: SanitizedCollectionConfig, role?: string) {
   const roleField = getRoleField(payload.config)
   const field = flattenedFields.find(({ name }) => name === roleField) as
     { access?: { update?: Rule }; defaultValue?: unknown; hasMany?: boolean } | undefined
   const value = role ?? (typeof field?.defaultValue === 'string' ? field.defaultValue : 'user')
-  const user = { id: madeUpIDs(payload)[0], collection: slug, email: 'someone@example.invalid', [roleField]: field?.hasMany ? [value] : value }
-  return { field, roleField, user }
+  const canHaveRole = Boolean(field || auth?.strategies?.length)
+  const user = {
+    id: madeUpIDs(payload)[0], collection: slug, email: 'someone@example.invalid',
+    ...(canHaveRole && { [roleField]: field?.hasMany ? [value] : value }),
+  }
+  return { canHaveRole, field, roleField, user }
 }
 
 /**
@@ -114,7 +118,9 @@ async function warnAboutOtherAuthCollections(payload: BasePayload, target: Sanit
   const [id] = madeUpIDs(payload)
   const { access, slug } = target
   for (const source of payload.config.collections.filter(c => c.auth && c.slug !== slug)) {
-    const people = [undefined, 'admin'].map(role => madeUpUser(payload, source, role).user)
+    const { canHaveRole, user } = madeUpUser(payload, source)
+    const people = [user]
+    if (canHaveRole) people.push(madeUpUser(payload, source, 'admin').user)
     const open: string[] = []
     // Payload checks the admin user's collection before it asks access.admin.
     for (const operation of ['read', 'create', 'update', 'delete', 'readVersions'] as const) {
