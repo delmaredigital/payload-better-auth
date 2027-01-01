@@ -1,6 +1,6 @@
 {
   "name": "@delmaredigital/payload-better-auth",
-  "version": "0.41.2",
+  "version": "0.42.0",
   "description": "Better Auth for Payload. Passkeys, Google sign-in, two-factor, teams, API keys and your own OAuth provider.",
   "type": "module",
   "license": "MIT",
