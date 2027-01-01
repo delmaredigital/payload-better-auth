@@ -16,7 +16,7 @@ import type {
   Config,
 } from 'payload'
 import type { betterAuth, BetterAuthOptions } from 'better-auth'
-import { APIError as BetterAuthError } from 'better-auth/api'
+import { APIError as BetterAuthError, getEndpoints } from 'better-auth/api'
 import { checkApiKeyOrigin } from './apiKeyOrigin.js'
 import { collectionSlug } from '../utils/collectionSlug.js'
 import { detectAuthConfig } from '../utils/detectAuthConfig.js'
@@ -31,7 +31,7 @@ import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
-import { isAnyBanned, isBanned, peopleBehind, withoutBannedSession } from '../utils/ban.js'
+import { banFields, isAnyBanned, isBanned, peopleBehind, withoutBannedSession } from '../utils/ban.js'
 import { isPersonsKey, ownerOfKey } from '../utils/keyOwner.js'
 
 export type Auth = ReturnType<typeof betterAuth>
@@ -323,18 +323,11 @@ function refuse(status: number, message: string, code?: string): Response {
  */
 async function handleApiKeyCreate(
   authApi: AuthApi,
-  headers: Headers,
+  userId: string,
   body: Record<string, unknown>,
   payload: BasePayload
 ): Promise<Response> {
   try {
-    // Get the current session to find the user, never from the cookie cache. Read-only: this handler answers
-    // with its own JSON Response, so a refreshed cookie would never reach the client.
-    const session = await authApi.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } })
-    if (!session?.user?.id) {
-      return refuse(401, 'Unauthorized')
-    }
-
     // If organizationId is provided, validate that the user is a member
     const organizationId = body.organizationId as string | number | undefined
     if (organizationId) {
@@ -344,7 +337,7 @@ async function handleApiKeyCreate(
           overrideAccess: true,
           where: {
             and: [
-              { user: { equals: session.user.id } },
+              { user: { equals: userId } },
               { organization: { equals: organizationId } },
             ],
           },
@@ -371,7 +364,7 @@ async function handleApiKeyCreate(
     const createOptions = {
       body: {
         name: body.name as string | undefined,
-        userId: session.user.id,
+        userId,
         configId: body.configId as string | undefined,
         // For a configuration whose keys belong to organizations.
         organizationId: organizationId ? String(organizationId) : undefined,
@@ -438,6 +431,13 @@ function apiKeyRolePolicy(admin?: BetterAuthPluginAdminOptions) {
     apiKeyRequireAllRoles: admin?.apiKey?.requiredRole == null && admin?.login?.requireAllRoles === true &&
       Array.isArray(admin.login.requiredRole) && admin.login.requiredRole.length > 0,
   }
+}
+
+// A customSession response may hide the token. Read the built-in session using only the
+// site's cookie and bearer authentication, so API-key hooks cannot spend a use or supply the proof.
+function readSignIn(context: Awaited<Auth['$context']>, headers: Headers, query: { disableCookieCache: boolean; disableRefresh: boolean }) {
+  const options = { ...context.options, hooks: undefined, plugins: context.options.plugins?.filter(p => p.id === 'bearer') }
+  return getEndpoints({ ...context, options }, {}).api.getSession({ headers, query })
 }
 
 /**
@@ -592,12 +592,24 @@ function createAuthEndpointHandler(policy: ReturnType<typeof apiKeyRolePolicy>):
         // Auth's handler below (which does its own session refresh, with cookies
         // that reach the client) — a Set-Cookie attached here would be dropped, so
         // don't let this read extend the session row.
-        const session = await (auth.api as unknown as AuthApi).getSession({
-          headers,
-          query: { disableCookieCache: true, disableRefresh: true },
-        })
+        const query = { disableCookieCache: true, disableRefresh: true }
+        const session = await (auth.api as unknown as AuthApi).getSession({ headers, query })
         if (!session?.user?.id) {
           return refuse(401, 'Unauthorized')
+        }
+
+        // Key-backed sessions look like sign-ins, but their token has no sign-in session in the store.
+        // Reading the store also works with secondary storage and never consumes another key use.
+        if (viaApiKey !== undefined) {
+          const token = session.session?.token
+          const context = await auth.$context
+          const stored = typeof token === 'string'
+            ? await context.internalAdapter.findSession(token)
+            : await readSignIn(context, headers, query)
+          if (!stored || String(stored.user.id) !== String(session.user.id) ||
+              (session.session?.id != null && String(stored.session.id) !== String(session.session.id))) {
+            return refuse(403, 'Forbidden: API keys cannot be used here. Sign in instead.')
+          }
         }
 
         // Find the auth collection slug from Payload's config
@@ -618,16 +630,9 @@ function createAuthEndpointHandler(policy: ReturnType<typeof apiKeyRolePolicy>):
         if (!matchesRole(user, normalizeRoles(policy.apiKeyRole), roleField)) {
           return refuse(403, 'Forbidden: insufficient permissions to manage API keys')
         }
-      }
-
-      // Intercept API key creation requests to inject userId from session
-      if (isApiKeyCreate && parsedBody) {
-        return handleApiKeyCreate(
-          auth.api as unknown as AuthApi,
-          headers,
-          parsedBody,
-          req.payload
-        )
+        if (isApiKeyCreate && parsedBody) {
+          return handleApiKeyCreate(auth.api as unknown as AuthApi, session.user.id, parsedBody, req.payload)
+        }
       }
 
       const response = await auth.handler(request)
@@ -1028,6 +1033,14 @@ export function createBetterAuthPlugin(
         void warnAboutOpenRules(payload, auth).catch(() => {})
         leaveRecordsToUser(payload, auth)
         authInstance = auth // retained only as an HMR/back-compat reference
+
+        if (!autoRegisterEndpoints) {
+          const effective = (await auth.$context)?.options ?? auth.options
+          const rules = []
+          if (detectEnabledPlugins(effective).hasApiKey) rules.push('limit what API keys can do and check who may manage them')
+          if (banFields({ options: effective })) rules.push('treat banned people as signed out')
+          if (rules.length) console.warn(`[payload-better-auth] With autoRegisterEndpoints: false, a handler you mount yourself skips the Payload route's checks to ${rules.join(' and ')}. Use the Payload route or apply those checks in your handler.`)
+        }
 
         // Warn if nextCookies() plugin is detected — it's incompatible with Payload CMS.
         // Check via betterAuthOptions (if provided) or the auth instance's options.

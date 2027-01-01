@@ -16,7 +16,7 @@ type BanFields = { banned: string; banExpires: string }
 const known = new WeakMap<object, BanFields | undefined>()
 
 /** What the fields are called on a Payload user. `undefined` on a site that can't ban anyone. */
-function banFields(auth: unknown): BanFields | undefined {
+export function banFields(auth: unknown): BanFields | undefined {
   const { options } = (auth ?? {}) as { options?: Options }
   if (!options) return undefined
   if (!known.has(options)) {

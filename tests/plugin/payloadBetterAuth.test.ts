@@ -1,6 +1,7 @@
+import { apiKey } from '@better-auth/api-key'
 import { passkey } from '@better-auth/passkey'
 import { betterAuth, type BetterAuthOptions } from 'better-auth'
-import { deviceAuthorization, organization } from 'better-auth/plugins'
+import { admin, deviceAuthorization, organization } from 'better-auth/plugins'
 import { nextCookies } from 'better-auth/next-js'
 import { vi } from 'vitest'
 import type { Config, BasePayload, CollectionConfig } from 'payload'
@@ -23,6 +24,34 @@ async function setup(settings: Partial<PayloadBetterAuthOptions> = {}, site: Par
 }
 
 describe('payloadBetterAuth configuration', () => {
+  describe.each(['one call', 'separate'])('%s startup with a custom auth mount', setupName => {
+    it.each([
+      { keys: true, bans: true, register: false },
+      { keys: true, bans: false, register: false },
+      { keys: false, bans: true, register: false },
+      { keys: false, bans: false, register: false },
+      { keys: true, bans: true, register: true },
+    ])('reports only the route checks in use ($keys, $bans, $register)', async ({ keys, bans, register }) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const options = { plugins: [...(keys ? [apiKey()] : []), ...(bans ? [admin()] : [])] }
+        const config = setupName === 'one call'
+          ? (await setup({ options, autoRegisterEndpoints: register })).config
+          : await createBetterAuthPlugin({ autoRegisterEndpoints: register, createAuth: () => ({ options }) })({ collections: [] } as unknown as Config)
+        const payload = { config, db: { name: 'postgres', defaultIDType: 'number' }, collections: {} } as unknown as BasePayload
+        await config.onInit!(payload)
+        await config.onInit!(payload)
+        const messages = warn.mock.calls.map(([message]) => String(message)).filter(m => m.includes('autoRegisterEndpoints: false'))
+        expect(messages).toHaveLength(!register && (keys || bans) ? 1 : 0)
+        if (messages.length) {
+          expect(messages[0].includes('API keys')).toBe(keys)
+          expect(messages[0].includes('manage them')).toBe(keys)
+          expect(messages[0].includes('banned people')).toBe(bans)
+        }
+      } finally { warn.mockRestore() }
+    })
+  })
+
   it.each([
     ['without the plugin', false, {}, plain],
     ['passkey', true, {}, withPasskey],

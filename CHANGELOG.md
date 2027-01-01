@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- On sites using API-key sessions with a custom key getter, the key-management routes now require a sign-in session before granting the owner’s permissions.
 - The one-call setup reserves management of users for `firstUserAdmin.adminRole` (default `admin`). Additional panel login roles grant panel access only on the Users collection. Startup rejects roles writable through Better Auth and names the required `input: false` setting.
 - When API-key management inherits multiple panel login roles and `admin.login.requireAllRoles` is enabled, the API-key endpoints and permission helpers require all those roles. An explicit `admin.apiKey.requiredRole` list still accepts any listed role.
 - On Payload 3, sites with versions enabled on an existing Better Auth users collection need a separate rule for reading version history. The one-call setup now fills a missing `access.readVersions` with an administrator check. Payload 4 inherits the collection’s read rule.
@@ -20,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sites that mount Better Auth’s handler themselves now get a startup message naming the API-key or ban checks provided by the Payload route.
 - Configure Better Auth once with `payloadBetterAuth({ options, auth })`. It sets up users, plugin collections and admin login, and picks the ID settings and auth route for your Payload site. Existing users collections and the separate setup functions are still supported.
 
 ## [0.41.2] - 2027-01-01

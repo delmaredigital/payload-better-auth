@@ -3,7 +3,7 @@
  * themselves an admin, an account deleted halfway, two first admins. On a real database,
  * the same on Payload 3 and Payload 4.
  */
-import { admin as adminPlugin, jwt } from 'better-auth/plugins'
+import { admin as adminPlugin, bearer, customSession, jwt } from 'better-auth/plugins'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { CollectionBeforeDeleteHook, Plugin } from 'payload'
 import {
@@ -271,6 +271,26 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
 })
 
 describe('sites that differ', () => {
+  it('accepts a signed-in key manager when customSession hides the session token', async () => {
+    const stored = new Map<string, string>()
+    const site = await startSite('serial', {
+      plugins: [bearer(), customSession(async ({ user, session: { token, ...visible } }) => ({ user, session: visible }))],
+      secondaryStorage: { get: key => stored.get(key) ?? null, set: (key, value) => { stored.set(key, value) }, delete: key => { stored.delete(key) } },
+    })
+    try {
+      const manager = site.browser()
+      await manager.signUp('manager')
+      const session = (await manager.fetch('/auth/get-session')).json.session
+      expect(session.id).toBeTruthy()
+      expect(session).not.toHaveProperty('token')
+      expect((await manager.fetch('/auth/api-key/create', { body: { name: 'reader' } })).status).toBe(200)
+      const login = await site.browser().fetch('/auth/sign-in/email', { body: { email: 'manager@example.test', password: PASSWORD } })
+      const token = login.headers.get('set-auth-token')
+      expect(token).toBeTruthy()
+      expect((await site.browser().fetch('/auth/api-key/list', { headers: { authorization: 'Bearer ' + token } })).status).toBe(200)
+    } finally { await site.payload.destroy() }
+  })
+
   const sites: Site[] = []
   const start = async (...args: Parameters<typeof startSite>) => {
     const site = await startSite(...args)

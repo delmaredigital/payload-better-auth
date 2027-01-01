@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { betterAuth } from 'better-auth'
+import { apiKey } from '@better-auth/api-key'
+import { betterAuth, type BetterAuthOptions } from 'better-auth'
 import { APIError } from 'better-auth/api'
 import type { Config, Endpoint, PayloadRequest } from 'payload'
 import { createBetterAuthPlugin } from '../../src/plugin/index.js'
@@ -22,7 +23,7 @@ function makeConfig(): Config {
   } as unknown as Config
 }
 
-async function setup(getSession: ReturnType<typeof vi.fn>, admin?: Parameters<typeof createBetterAuthPlugin>[0]['admin']) {
+async function setup(getSession: ReturnType<typeof vi.fn>, admin?: Parameters<typeof createBetterAuthPlugin>[0]['admin'], plugins: BetterAuthOptions['plugins'] = []) {
   const createApiKey = vi.fn(async () => ({
     id: 'k1',
     key: 'sk_test_value',
@@ -33,9 +34,10 @@ async function setup(getSession: ReturnType<typeof vi.fn>, admin?: Parameters<ty
     metadata: null,
   }))
   const handler = vi.fn(async () => new Response('{"ok":true}', { status: 200 }))
+  const context = await betterAuth({ baseURL: 'https://example.com', plugins }).$context
   const auth = {
     options: { baseURL: 'https://example.com' },
-    $context: betterAuth({ baseURL: 'https://example.com' }).$context,
+    $context: Promise.resolve(context),
     api: { getSession, createApiKey },
     handler,
   }
@@ -46,7 +48,7 @@ async function setup(getSession: ReturnType<typeof vi.fn>, admin?: Parameters<ty
     findByID: vi.fn(async () => ({ id: 'u1', role: 'admin' })),
   } as Record<string, unknown>
   await config.onInit?.(payload as never)
-  return { config, payload, createApiKey, handler }
+  return { config, payload, createApiKey, handler, context }
 }
 
 function authEndpoint(config: Config, method: Endpoint['method']): Endpoint {
@@ -83,6 +85,22 @@ describe('api-key endpoint guard — session reads are refresh-free', () => {
     errorSpy.mockRestore()
   })
 
+  it.each(['create', 'update', 'delete', 'list'])('requires a stored sign-in session for %s', async op => {
+    const getSession = vi.fn(async () => ({ user: { id: 'u1' }, session: { id: 'k1', token: 'synthetic-key-token' } }))
+    const site = await setup(getSession, undefined, [apiKey({
+      enableSessionForAPIKeys: true,
+      customAPIKeyGetter: ctx => ctx.request && ctx.path === '/get-session' ? ctx.headers?.get('x-site-key') ?? null : null,
+    })])
+    vi.spyOn(site.context.internalAdapter, 'findSession').mockResolvedValue(null)
+    const method = op === 'list' ? 'get' : 'post'
+    const response = await authEndpoint(site.config, method).handler(request(site.payload, method.toUpperCase(), '/api/auth/api-key/' + op, {}))
+    expect(response.status).toBe(403)
+    expect((await response.json()).message).toBe('Forbidden: API keys cannot be used here. Sign in instead.')
+    expect(getSession).toHaveBeenCalledTimes(1)
+    expect(site.handler).not.toHaveBeenCalled()
+    expect(site.createApiKey).not.toHaveBeenCalled()
+  })
+
   it('the list guard reads the session with disableRefresh and then forwards to Better Auth', async () => {
     const getSession = session()
     const { config, payload, handler } = await setup(getSession)
@@ -99,7 +117,7 @@ describe('api-key endpoint guard — session reads are refresh-free', () => {
     )
   })
 
-  it('every session read on the create path is refresh-free (guard and handleApiKeyCreate)', async () => {
+  it('creates the key for the guarded user with a single refresh-free session read', async () => {
     const getSession = session()
     const { config, payload, createApiKey } = await setup(getSession)
 
@@ -109,7 +127,7 @@ describe('api-key endpoint guard — session reads are refresh-free', () => {
 
     expect(res.status).toBe(200)
     expect(createApiKey).toHaveBeenCalledTimes(1)
-    expect(getSession.mock.calls.length).toBeGreaterThan(0)
+    expect(getSession).toHaveBeenCalledTimes(1)
     for (const [args] of getSession.mock.calls) {
       expect(args).toMatchObject({ query: { disableCookieCache: true, disableRefresh: true } })
     }
