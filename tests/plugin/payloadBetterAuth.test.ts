@@ -107,14 +107,6 @@ describe('payloadBetterAuth configuration', () => {
     await expect(init()).rejects.toThrow(/input: false.*user.additionalFields.role/)
   })
 
-  it('refuses a factory that discards the HTTP rules without changing the schema', async () => {
-    const config = await payloadBetterAuth({
-      options: { baseURL: 'http://localhost:3000', secret: 'local-test-only-secret-for-http-rules' },
-      auth: configured => betterAuth({ ...configured, plugins: [] }),
-    })({ db: { name: 'sqlite', defaultIDType: 'text' }, routes: { api: '/api' } } as Config)
-    await expect(config.onInit!({ config, db: config.db } as BasePayload)).rejects.toThrow(/supplied options.plugins/)
-  })
-
   it('awaits an async auth factory before checking its resolved options', async () => {
     const options = { baseURL: 'http://localhost:3000', secret: 'local-test-only-secret-for-async-factory' }
     const config = await payloadBetterAuth({ options, auth: async configured => betterAuth(configured) })({

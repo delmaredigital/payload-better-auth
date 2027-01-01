@@ -30,6 +30,8 @@ import { postgresTransaction } from './transaction.js'
 
 export type { FirstUserAdminOptions }
 
+type BootstrapOptions = Omit<FirstUserAdminOptions, 'defaultRole'> & { defaultRole?: string | string[] }
+
 export type BetterAuthCollectionsOptions = {
   /**
    * Better Auth options. Pass the same options you use for betterAuth().
@@ -319,7 +321,7 @@ async function waitForOtherFirstUsers(req: PayloadRequest): Promise<boolean> {
  *   transaction, failures warn and continue with the resolved role.
  */
 export function createFirstUserAdminHooks(
-  options: FirstUserAdminOptions,
+  options: BootstrapOptions,
   usersSlug: string
 ): { before: CollectionBeforeChangeHook; after: CollectionAfterChangeHook } {
   const {
@@ -327,6 +329,7 @@ export function createFirstUserAdminHooks(
     defaultRole = 'user',
     roleField = 'role',
   } = options
+  const defaultRoles = Array.isArray(defaultRole) ? defaultRole : [defaultRole]
 
   const before: CollectionBeforeChangeHook = async ({ collection, data, operation, req, context }) => {
     if (operation !== 'create') {
@@ -341,7 +344,7 @@ export function createFirstUserAdminHooks(
     const byAdmin = matchesUserCollection(req.user, usersSlug) && hasAnyRole(req.user, [adminRole], roleField)
     const field = collection?.flattenedFields.find(f => f.name === roleField)
     const list = field?.type === 'json' || (field && 'hasMany' in field && field.hasMany)
-    const fallback = list ? [defaultRole] : defaultRole
+    const fallback = list ? [...defaultRoles] : defaultRole
     const resolvedRole = byAdmin ? (data[roleField] ?? fallback) : fallback
     const inTransaction = Boolean(req.transactionID)
 
@@ -411,7 +414,7 @@ export function createFirstUserAdminHooks(
       if (admins.length <= 1) return doc
       if (keep === String(doc.id)) return doc
 
-      const demoted = list ? [defaultRole] : defaultRole
+      const demoted = list ? [...defaultRoles] : defaultRole
       await req.payload.update({
         collection: usersSlug,
         id: doc.id as string | number,
@@ -438,7 +441,7 @@ export function createFirstUserAdminHooks(
  */
 function injectFirstUserAdminHook(
   collection: CollectionConfig,
-  options: FirstUserAdminOptions,
+  options: BootstrapOptions,
   usersSlug: string
 ): CollectionConfig {
   const { before, after } = createFirstUserAdminHooks(options, usersSlug)
@@ -1060,22 +1063,18 @@ export function collectionsForAdmin(options: BetterAuthCollectionsOptions, admin
     typeof firstUserAdmin === 'object' ? firstUserAdmin.roleField : undefined
   )
 
-  // Parse firstUserAdmin option (defaults to true). The guard always uses the
-  // resolved roleField, so it can't drift from the rest of the plugin.
-  const firstUserAdminOptions: FirstUserAdminOptions | null =
-    firstUserAdmin === false
-      ? null
-      : {
-          ...(typeof firstUserAdmin === 'object' ? firstUserAdmin : {}),
-          roleField,
-        }
-
   return (incomingConfig: Config): Config => {
     const existingCollections = new Map(
       (incomingConfig.collections ?? []).map((c) => [c.slug, c])
     )
 
     const tables = getAuthTables(betterAuthOptions)
+    const declaredDefault: unknown = Object.entries(tables.user.fields).find(([key, field]) => (field.fieldName ?? key) === roleField)?.[1].defaultValue
+    const listDefault = Array.isArray(declaredDefault) && declaredDefault.every(value => typeof value === 'string') ? declaredDefault : undefined
+    const first = typeof firstUserAdmin === 'object' ? firstUserAdmin : undefined
+    const firstUserAdminOptions: BootstrapOptions | null = firstUserAdmin === false ? null : {
+      ...first, roleField, defaultRole: first?.defaultRole ?? listDefault,
+    }
     const warnings: string[] = []
     const generatedCollections: CollectionConfig[] = []
     const augmentedCollections: CollectionConfig[] = []

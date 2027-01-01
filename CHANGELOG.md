@@ -20,8 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The one-call setup checks API-key access, key-management roles and banned users’ session cookies when you mount Better Auth’s HTTP handler yourself.
-
 - Configure Better Auth once with `payloadBetterAuth({ options, auth })`. It sets up users, plugin collections and admin login, and picks the ID settings and auth route for your Payload site. Existing users collections and the separate setup functions are still supported.
 
 ## [0.41.2] - 2027-01-01

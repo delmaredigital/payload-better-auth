@@ -12,7 +12,6 @@ import {
   betterAuthStrategy, createBetterAuthPlugin,
   type BetterAuthPluginOptions, type BetterAuthPluginAdminOptions,
 } from './index.js'
-import { httpRules, apiKeyRolePolicy } from './httpRules.js'
 import { checkSchemaNames, payloadMajor, roleInputFixes } from './startupChecks.js'
 
 type Advanced = NonNullable<BetterAuthOptions['advanced']>
@@ -131,7 +130,8 @@ export function payloadBetterAuth<const O extends BetterAuthOptions>({
   // The login checks the Better Auth session. A Payload-only role would never reach it.
   const userFields = tables.user.fields
   const declaredRole = Object.entries(userFields).find(([key, field]) => (field.fieldName ?? key) === role)?.[1]
-  const defaultRole = first?.defaultRole ?? (typeof declaredRole?.defaultValue === 'string' ? declaredRole.defaultValue : 'user')
+  const declaredDefault = declaredRole?.defaultValue
+  const defaultRole = first?.defaultRole ?? (typeof declaredDefault === 'string' ? declaredDefault : 'user')
   return async config => {
     checkRoleInput(options, userFields, role)
     const all = config.collections ?? []
@@ -158,7 +158,7 @@ export function payloadBetterAuth<const O extends BetterAuthOptions>({
     const schema = siteOptions === options ? tables : getAuthTables(siteOptions)
     const collect = collectionsForAdmin({
       ...collections, roleField: role, betterAuthOptions: siteOptions,
-      ...(collections.firstUserAdmin !== false && { firstUserAdmin: { ...first, adminRole, ...(!existing && { defaultRole }) } }),
+      ...(collections.firstUserAdmin !== false && { firstUserAdmin: { ...first, adminRole, ...(!existing && typeof declaredDefault === 'string' && { defaultRole }) } }),
     }, adminRole)
     const users = prepareUsers(existing, usersSlug, schema.user.fields, role, siteOptions === options ? undefined : defaultRole, adminRole, requiredRole === null ? null : loginRoles, admin?.login?.requireAllRoles)
     const filled = existing ? (['read', 'create', 'update', 'delete', 'admin', 'readVersions'] as const)
@@ -187,6 +187,7 @@ export function payloadBetterAuth<const O extends BetterAuthOptions>({
       admin: {
         ...admin,
         login: { ...admin?.login, requiredRole },
+        ...(requiredRole === null && { apiKey: { ...admin?.apiKey, requiredRole: admin?.apiKey?.requiredRole ?? adminRole } }),
         loginViewComponent: admin?.loginViewComponent ?? (passkeys
           ? '@delmaredigital/payload-better-auth/components/login-passkey#LoginViewWrapperWithPasskey' : undefined),
         betterAuthOptions: siteOptions,
@@ -223,18 +224,13 @@ export function payloadBetterAuth<const O extends BetterAuthOptions>({
           console.warn(`[payloadBetterAuth] admin.user is "${adminUser}". To sign in to the admin panel with Better Auth, set admin.user to "${usersSlug}".`)
         }
         const generateId = generation(payload, options, adapter?.dbType)
-        const rules = httpRules(payload, apiKeyRolePolicy({ ...admin, login: { ...admin?.login, requiredRole } }))
         const configured = {
           ...siteOptions, basePath,
-          plugins: [...(siteOptions.plugins ?? []), rules],
           database: options.database ?? payloadAdapter({ payloadClient: payload, adapterConfig: adapter }),
           advanced: { ...options.advanced, database: { ...options.advanced?.database, ...(generateId !== undefined && { generateId }) } },
         }
         const instance = await auth(configured, payload)
         if (instance.options !== configured) checkSchemaNames(schema, getAuthTables(instance.options))
-        if (!instance.options.plugins?.some(plugin => plugin === rules)) {
-          throw new Error('[payloadBetterAuth] Pass the supplied options.plugins to betterAuth() so the HTTP access rules are installed.')
-        }
         const context = await instance.$context
         const effective = context?.options ?? instance.options
         checkRoleInput(effective, getAuthTables(effective).user.fields, role)

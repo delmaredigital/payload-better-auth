@@ -57,7 +57,7 @@ export function usersSlug(payload: BasePayload): CollectionSlug {
 
 type SessionReader = {
   $context: Promise<{ authCookies: Record<'sessionToken' | 'sessionData', { name: string }> }>
-  api: { getSession: (args: { headers: Headers; query: { disableRefresh: true }; request?: Request; asResponse?: false }) => Promise<Parameters<typeof peopleBehind>[0]> }
+  api: { getSession: (args: { headers: Headers; query: { disableRefresh: true } }) => Promise<Parameters<typeof peopleBehind>[0]> }
 }
 
 /**
@@ -68,10 +68,10 @@ type SessionReader = {
  *
  * It asks for the session as Better Auth will see it, from the cookie cache if there is one.
  */
-export async function withoutBannedSession(payload: BasePayload, auth: unknown, headers: Headers, request?: Request): Promise<Headers> {
+export async function withoutBannedSession(payload: BasePayload, auth: unknown, headers: Headers): Promise<Headers> {
   if (!banFields(auth) || !(headers.has('cookie') || headers.has('authorization'))) return headers
   const { $context, api } = auth as SessionReader
-  const session = await api.getSession({ headers, query: { disableRefresh: true }, ...(request && { request, asResponse: false }) })
+  const session = await api.getSession({ headers, query: { disableRefresh: true } })
   if (!(await isAnyBanned(payload, auth, peopleBehind(session)))) return headers
 
   const { sessionData, sessionToken } = (await $context).authCookies

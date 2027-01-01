@@ -59,3 +59,44 @@ describe.each(['generated', undefined] as const)('role storage (oneCall=%s)', on
     } finally { await site.payload.destroy() }
   })
 })
+
+describe.each(['generated', 'existing'] as const)('%s one-call users', oneCall => {
+  it.each([undefined, 'reader'])('uses the key role with panel login disabled and key override %s', async requiredRole => {
+    const site = await startSite('serial', {
+      oneCall,
+      collections: { firstUserAdmin: { adminRole: 'owner', defaultRole: 'reader' } },
+      adminOptions: { login: { requiredRole: null }, apiKey: { requiredRole } },
+    })
+    try {
+      const owner = site.browser()
+      await owner.signUp('owner')
+      const reader = site.browser()
+      await reader.signUp('reader')
+      expect((await owner.fetch('/auth/api-key/list')).status).toBe(requiredRole ? 403 : 200)
+      expect((await reader.fetch('/auth/api-key/list')).status).toBe(requiredRole ? 200 : 403)
+    } finally { await site.payload.destroy() }
+  })
+})
+
+describe.each(['generated', 'existing', undefined] as const)('declared roles (oneCall=%s)', oneCall => {
+  it.each([
+    { declared: ['reader'] },
+    { declared: ['reader', 'editor'] },
+    { declared: ['reader', 'editor'], override: 'member' },
+  ])('honors the declared list default $declared with override $override', async ({ declared, override }) => {
+    const site = await startSite('serial', {
+      oneCall,
+      additionalFields: { role: { type: 'string[]', defaultValue: declared, input: false } },
+      usersFields: [{ name: 'role', type: 'json' }],
+      collections: { firstUserAdmin: { defaultRole: override } },
+    })
+    try {
+      const first = site.browser()
+      await first.signUp('first')
+      expect((await first.fetch('/auth/get-session')).json.user.role).toEqual(['admin'])
+      const next = site.browser()
+      await next.signUp('next')
+      expect((await next.fetch('/auth/get-session')).json.user.role).toEqual(override ? [override] : declared)
+    } finally { await site.payload.destroy() }
+  })
+})

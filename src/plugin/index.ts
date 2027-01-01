@@ -25,13 +25,13 @@ import {
   type EnabledPluginsResult,
 } from '../utils/detectEnabledPlugins.js'
 import type { ApiKeyPermissionsConfig } from '../types/apiKey.js'
-import { apiKeyRolePolicy, handlesHttpRules, keyManager, keyRestriction, refuse, sessionHeaders } from './httpRules.js'
+import { getRoleField, hasAllRoles, hasAnyRole, normalizeRoles } from '../utils/access.js'
 import { getExistingFieldNames } from '../adapter/collections.js'
 import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
 import { credentialFields } from '../utils/credential.js'
-import { isAnyBanned, isBanned, peopleBehind } from '../utils/ban.js'
+import { isAnyBanned, isBanned, peopleBehind, withoutBannedSession } from '../utils/ban.js'
 import { isPersonsKey, ownerOfKey } from '../utils/keyOwner.js'
 
 export type Auth = ReturnType<typeof betterAuth>
@@ -222,8 +222,8 @@ export type BetterAuthPluginOptions = {
   /**
    * Auto-register auth API endpoints via Payload's endpoint system.
    * Set to false if you need custom route-level handling (rare).
-   * Note: All Better Auth customization (hooks, plugins, callbacks)
-   * is done in createAuth - the route handler is just a passthrough.
+   * This route restricts API-key requests, checks who can manage keys and enforces user bans.
+   * Mounting payload.betterAuth.handler yourself bypasses these route checks.
    * @default true
    */
   autoRegisterEndpoints?: boolean
@@ -264,6 +264,13 @@ export function getApiKeyPermissionsConfig(
 
 // Type for auth api methods we need
 type AuthApi = {
+  getSession: (options: {
+    headers: Headers
+    query?: { disableRefresh?: boolean; disableCookieCache?: boolean }
+  }) => Promise<{
+    user?: { id: string } | null
+    session?: Record<string, unknown> | null
+  } | null>
   createApiKey?: (options: {
     body: {
       name?: string
@@ -284,6 +291,26 @@ type AuthApi = {
     createdAt: Date
     metadata: Record<string, unknown> | null
   }>
+  verifyApiKey?: (options: {
+    body: {
+      key: string
+      permissions?: Record<string, string[]>
+    }
+  }) => Promise<{
+    valid: boolean
+    key?: {
+      id: string
+      userId: string
+      metadata?: Record<string, unknown> | string | null
+      permissions?: Record<string, string[]> | null
+    } | null
+    error?: string
+  }>
+}
+
+/** A refusal of our own. `message` and `code` are what Better Auth's client reads, `error` is what we sent before. */
+function refuse(status: number, message: string, code?: string): Response {
+  return Response.json({ message, ...(code && { code }), error: message }, { status })
 }
 
 /**
@@ -296,11 +323,18 @@ type AuthApi = {
  */
 async function handleApiKeyCreate(
   authApi: AuthApi,
-  userId: string,
+  headers: Headers,
   body: Record<string, unknown>,
   payload: BasePayload
 ): Promise<Response> {
   try {
+    // Get the current session to find the user, never from the cookie cache. Read-only: this handler answers
+    // with its own JSON Response, so a refreshed cookie would never reach the client.
+    const session = await authApi.getSession({ headers, query: { disableCookieCache: true, disableRefresh: true } })
+    if (!session?.user?.id) {
+      return refuse(401, 'Unauthorized')
+    }
+
     // If organizationId is provided, validate that the user is a member
     const organizationId = body.organizationId as string | number | undefined
     if (organizationId) {
@@ -310,7 +344,7 @@ async function handleApiKeyCreate(
           overrideAccess: true,
           where: {
             and: [
-              { user: { equals: userId } },
+              { user: { equals: session.user.id } },
               { organization: { equals: organizationId } },
             ],
           },
@@ -337,7 +371,7 @@ async function handleApiKeyCreate(
     const createOptions = {
       body: {
         name: body.name as string | undefined,
-        userId,
+        userId: session.user.id,
         configId: body.configId as string | undefined,
         // For a configuration whose keys belong to organizations.
         organizationId: organizationId ? String(organizationId) : undefined,
@@ -398,10 +432,19 @@ async function keepEndpointCookies(req: PayloadRequest, response: Response, auth
   req.responseHeaders = headers
 }
 
+function apiKeyRolePolicy(admin?: BetterAuthPluginAdminOptions) {
+  return {
+    apiKeyRole: admin?.apiKey?.requiredRole ?? admin?.login?.requiredRole ?? 'admin',
+    apiKeyRequireAllRoles: admin?.apiKey?.requiredRole == null && admin?.login?.requireAllRoles === true &&
+      Array.isArray(admin.login.requiredRole) && admin.login.requiredRole.length > 0,
+  }
+}
+
 /**
  * Creates the auth endpoint handler that proxies requests to Better Auth.
  */
 function createAuthEndpointHandler(policy: ReturnType<typeof apiKeyRolePolicy>): PayloadHandler {
+  const matchesRole = policy.apiKeyRequireAllRoles ? hasAllRoles : hasAnyRole
   return async (req) => {
     const payloadWithAuth = req.payload as PayloadWithAuth
     const auth = payloadWithAuth.betterAuth
@@ -502,12 +545,7 @@ function createAuthEndpointHandler(policy: ReturnType<typeof apiKeyRolePolicy>):
       // say, and none of them name these endpoints, so it only gets to ask who it is.
       const basePath = ((auth.options as { basePath?: string } | undefined)?.basePath ?? '/api/auth').replace(/\/+$/, '')
       const authPath = route.startsWith(`${basePath}/`) ? route.slice(basePath.length) : route
-      const isApiKeyCreate = req.method === 'POST' && route.endsWith('/api-key/create') && !!parsedBody
-      // The permission-bearing create goes straight to the server API, bypassing router hooks.
-      const hasRules = handlesHttpRules(auth)
-      const guardHere = isApiKeyCreate || !hasRules || auth.options?.disabledPaths?.includes(authPath)
-      // A disabled, unknown or malformed endpoint can return before Better Auth's
-      // router middleware runs. Keep the route's early key refusal for those requests.
+      const readsSession = req.method === 'GET' && authPath === '/get-session'
       const viaApiKey = await isApiKeyRequest(auth, {
         headers: req.headers,
         path: authPath,
@@ -515,15 +553,19 @@ function createAuthEndpointHandler(policy: ReturnType<typeof apiKeyRolePolicy>):
         body: parsedBody,
         query: Object.fromEntries(url.searchParams),
       })
-      const blocked = keyRestriction(viaApiKey, req.method || 'GET', authPath)
-      if (blocked) return blocked
-      const headers = guardHere ? await sessionHeaders(req.payload, auth, req.headers, authPath, viaApiKey) : req.headers
+      if (viaApiKey && !readsSession) {
+        return refuse(403, 'Forbidden: API keys cannot be used here. Sign in instead.')
+      }
+
+      // The request Better Auth gets. A key counts its uses, so it is not asked about twice.
+      const headers = viaApiKey || authPath === '/sign-out' ? req.headers : await withoutBannedSession(req.payload, auth, req.headers)
       const request = new Request(url.toString(), {
         method: req.method || 'GET',
         headers,
         body,
       })
 
+      const isApiKeyCreate = req.method === 'POST' && route.endsWith('/api-key/create')
       if (isApiKeyCreate && parsedBody) {
         // The server API used to attach permissions does not run the router's middleware.
         try {
@@ -535,12 +577,57 @@ function createAuthEndpointHandler(policy: ReturnType<typeof apiKeyRolePolicy>):
         }
       }
 
-      if (guardHere) {
-        const manager = await keyManager(req.payload, auth, headers, req.method || 'GET', authPath, policy, hasRules ? request : undefined)
-        if (manager instanceof Response) return manager
-        if (isApiKeyCreate && parsedBody && manager) {
-          return handleApiKeyCreate(auth.api as unknown as AuthApi, manager, parsedBody, req.payload)
+      // Guard API key mutation and list endpoints — require admin role
+      const isApiKeyMutation =
+        req.method === 'POST' &&
+        (route.endsWith('/api-key/create') ||
+          route.endsWith('/api-key/update') ||
+          route.endsWith('/api-key/delete'))
+
+      const isApiKeyList =
+        req.method === 'GET' && route.endsWith('/api-key/list')
+
+      if (isApiKeyMutation || isApiKeyList) {
+        // Authorization check only. The Response the client gets comes from Better
+        // Auth's handler below (which does its own session refresh, with cookies
+        // that reach the client) — a Set-Cookie attached here would be dropped, so
+        // don't let this read extend the session row.
+        const session = await (auth.api as unknown as AuthApi).getSession({
+          headers,
+          query: { disableCookieCache: true, disableRefresh: true },
+        })
+        if (!session?.user?.id) {
+          return refuse(401, 'Unauthorized')
         }
+
+        // Find the auth collection slug from Payload's config
+        const authSlug = req.payload.config.custom?.betterAuth?.collectionSlugs?.user ??
+          req.payload.config.collections.find(
+            (c) => typeof c.auth === 'object' || c.auth === true
+          )?.slug ?? collectionSlug(req.payload.config, 'user')
+
+        const user = (await req.payload.findByID({
+          collection: authSlug,
+          id: session.user.id,
+          depth: 0,
+          overrideAccess: true,
+        })) as Record<string, unknown> | null
+
+        // Read roles from the property configured on betterAuthCollections().
+        const roleField = getRoleField(req.payload.config)
+        if (!matchesRole(user, normalizeRoles(policy.apiKeyRole), roleField)) {
+          return refuse(403, 'Forbidden: insufficient permissions to manage API keys')
+        }
+      }
+
+      // Intercept API key creation requests to inject userId from session
+      if (isApiKeyCreate && parsedBody) {
+        return handleApiKeyCreate(
+          auth.api as unknown as AuthApi,
+          headers,
+          parsedBody,
+          req.payload
+        )
       }
 
       const response = await auth.handler(request)

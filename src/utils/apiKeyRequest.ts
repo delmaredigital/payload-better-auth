@@ -29,7 +29,6 @@ export type RequestLike = {
   headers: Headers
   /** Better Auth's own path, without its `basePath`. */
   path: string
-  method?: string
   request?: Request
   body?: unknown
   query?: Record<string, unknown>
@@ -48,7 +47,7 @@ export async function isApiKeyRequest(auth: unknown, request: RequestLike): Prom
   const hooks = plugin?.hooks?.before ?? []
   if (hooks.length === 0) return undefined
 
-  const hookContext = { method: request.request?.method ?? 'GET', query: {}, params: {}, context, ...request }
+  const hookContext = { method: request.request?.method ?? 'GET', query: {}, params: {}, ...request, context }
   return hooks.some(({ matcher }) => {
     try {
       return Boolean(matcher?.(hookContext))

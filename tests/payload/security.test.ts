@@ -18,61 +18,6 @@ type Site = Awaited<ReturnType<typeof startSite>>
 const counter = (site: Site) => async (collection: string, where = {}) =>
   (await site.payload.count({ collection, where, overrideAccess: true })).totalDocs
 
-function keyHttpRules(currentSite: () => Site, headers: () => Record<string, string>, admin: () => { email: string }, member: () => { id: string }) {
-  const stranger = () => currentSite().browser()
-  it('manages no keys', async () => {
-    const { docs: [row] } = await currentSite().payload.find({ collection: 'apikeys', limit: 1, depth: 0, overrideAccess: true })
-    const keys = await counter(currentSite())('apikeys')
-    const asKey = (path: string, body?: unknown) => stranger().fetch(`/auth/api-key/${path}`, { headers: headers(), body })
-    expect((await asKey('create', { name: 'wider', permissions: { users: ['read', 'write'] } })).status).toBe(403)
-    expect((await asKey('update', { keyId: String(row.id), name: 'renamed' })).status).toBe(403)
-    expect((await asKey('delete', { keyId: String(row.id) })).status).toBe(403)
-    expect((await asKey('list')).status).toBe(403)
-    expect((await asKey(`get?id=${row.id}`)).status).toBe(403)
-    expect(await counter(currentSite())('apikeys')).toBe(keys)
-  })
-
-  it.each([
-    ['GET', '/list-sessions'], ['GET', '/token'], ['GET', '/admin/list-users'], ['GET', '/organization/list'],
-    ['GET', '/passkey/generate-register-options'], ['POST', '/update-user'], ['POST', '/revoke-sessions'],
-    ['POST', '/admin/set-role'], ['POST', '/organization/create'], ['POST', '/two-factor/enable'], ['POST', '/delete-user'],
-  ])('cannot use Better Auth: %s %s', async (method, path) => {
-    const response = await stranger().fetch(`/auth${path}`, {
-      headers: headers(), method, body: method === 'POST' ? { name: 'x', slug: 'x', userId: member().id, role: 'admin', password: PASSWORD } : undefined,
-    })
-    expect(response.status).toBe(403)
-    expect(response.headers.getSetCookie()).toEqual([])
-  })
-
-  it('may ask whose it is, and gets no cookie or token for it', async () => {
-    const response = await stranger().fetch('/auth/get-session', { headers: headers() })
-    expect(response.status).toBe(200)
-    expect(response.json.user.email).toBe(admin().email)
-    expect(response.headers.getSetCookie()).toEqual([])
-    expect(response.headers.get('set-auth-jwt')).toBeNull()
-  })
-}
-
-describe.each(['serial', 'uuid'] as IDType[])('direct Better Auth handler with %s ids', idType => {
-  let site: Site
-  let admin: { email: string }
-  let member: { id: string }
-  let key: string
-  beforeAll(async () => {
-    site = await startSite(idType, { directHandler: true, plugins: [adminPlugin(), jwt()] })
-    const browser = site.browser()
-    admin = await browser.signUp('admin')
-    member = await site.browser().signUp('member')
-    const result = await browser.fetch('/auth/api-key/create', { body: { name: 'direct' } })
-    expect(result.status).toBe(200)
-    key = result.json.key
-  })
-  afterAll(() => site?.payload.destroy())
-  describe.each(['x-api-key', 'x-partner-key'])('in %s', header => {
-    keyHttpRules(() => site, () => ({ [header]: key }), () => admin, () => member)
-  })
-})
-
 describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
   let site: Site
   let admin: Browser
@@ -145,7 +90,37 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
         expect(await count('users', { name: { equals: 'Changed' } })).toBe(0)
       })
 
-      keyHttpRules(() => site, headers, () => adminUser, () => memberUser)
+      it('manages no keys', async () => {
+        const { docs: [row] } = await site.payload.find({ collection: 'apikeys', limit: 1, depth: 0, overrideAccess: true })
+        const keys = await count('apikeys')
+        const asKey = (path: string, body?: unknown) => stranger().fetch(`/auth/api-key/${path}`, { headers: headers(), body })
+        expect((await asKey('create', { name: 'wider', permissions: { users: ['read', 'write'] } })).status).toBe(403)
+        expect((await asKey('update', { keyId: String(row.id), name: 'renamed' })).status).toBe(403)
+        expect((await asKey('delete', { keyId: String(row.id) })).status).toBe(403)
+        expect((await asKey('list')).status).toBe(403)
+        expect((await asKey(`get?id=${row.id}`)).status).toBe(403)
+        expect(await count('apikeys')).toBe(keys)
+      })
+
+      it.each([
+        ['GET', '/list-sessions'], ['GET', '/token'], ['GET', '/admin/list-users'], ['GET', '/organization/list'],
+        ['GET', '/passkey/generate-register-options'], ['POST', '/update-user'], ['POST', '/revoke-sessions'],
+        ['POST', '/admin/set-role'], ['POST', '/organization/create'], ['POST', '/two-factor/enable'], ['POST', '/delete-user'],
+      ])('cannot use Better Auth: %s %s', async (method, path) => {
+        const response = await stranger().fetch(`/auth${path}`, {
+          headers: headers(), method, body: method === 'POST' ? { name: 'x', slug: 'x', userId: memberUser.id, role: 'admin', password: PASSWORD } : undefined,
+        })
+        expect(response.status).toBe(403)
+        expect(response.headers.getSetCookie()).toEqual([])
+      })
+
+      it('may ask whose it is, and gets no cookie or token for it', async () => {
+        const response = await stranger().fetch('/auth/get-session', { headers: headers() })
+        expect(response.status).toBe(200)
+        expect(response.json.user.email).toBe(adminUser.email)
+        expect(response.headers.getSetCookie()).toEqual([])
+        expect(response.headers.get('set-auth-jwt')).toBeNull()
+      })
     })
 
     it('is still a key when its row cannot be read', async () => {

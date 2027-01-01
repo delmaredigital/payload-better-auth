@@ -57,8 +57,8 @@ describe.each(['serial', 'uuid'] as IDType[])('a ban with %s ids', (idType) => {
   }
   const banSpammers: CollectionBeforeChangeHook = ({ data }) => (data.name === 'spammer' ? { ...data, banned: true } : data)
 
-  it.each([false, true])('signs them out everywhere, whoever sets it, and nobody else (direct handler = %s)', async directHandler => {
-    const { site, admin, person, sessions } = await start(idType, { directHandler, plugins: [adminPlugin()], usersHooks: { beforeChange: [banSpammers] } })
+  it('signs them out everywhere, whoever sets it, and nobody else', async () => {
+    const { site, admin, person, sessions } = await start(idType, { plugins: [adminPlugin()], usersHooks: { beforeChange: [banSpammers] } })
     const other = await person()
     for (const [way, ban] of Object.entries(ways)) {
       const { browser, user } = await person()
@@ -75,11 +75,12 @@ describe.each(['serial', 'uuid'] as IDType[])('a ban with %s ids', (idType) => {
 
 describe('a site with the session cookie cache', () => {
   let cached: Awaited<ReturnType<typeof start>>
-  const startCached = (directHandler = false) => start('serial', {
-    directHandler, cookies: { session_token: { name: 'site.1' }, session_data: { name: 'site.2' }, account_data: { name: 'site' } },
-    plugins: [adminPlugin(), bearer(), ...oauthPlugins()], session: { cookieCache: { enabled: true, maxAge: 300 } },
+  beforeAll(async () => {
+    cached = await start('serial', {
+      cookies: { session_token: { name: 'site.1' }, session_data: { name: 'site.2' }, account_data: { name: 'site' } },
+      plugins: [adminPlugin(), bearer(), ...oauthPlugins()], session: { cookieCache: { enabled: true, maxAge: 300 } },
+    })
   })
-  beforeAll(async () => { cached = await startCached() })
 
   const tokenOnly = (browser: Browser) => ({ cookie: browser.cookie.split('; ').find((cookie) => cookie.startsWith('site.1='))! })
 
@@ -113,8 +114,8 @@ describe('a site with the session cookie cache', () => {
     expect((await next.fetch('/users/me')).json.user.email).toBe(adminUser.email)
   })
 
-  it.each([false, true])('counts a ban at once, though the cookie holds an older copy of the user (direct handler = %s)', async directHandler => {
-    const { site, admin, person } = directHandler ? await startCached(true) : cached
+  it('counts a ban at once, though the cookie holds an older copy of the user', async () => {
+    const { site, admin, person } = cached
     const { browser, user } = await person()
     const other = await person()
     await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { role: 'admin' } })
@@ -205,11 +206,8 @@ describe('a ban', () => {
     }
   })
 
-})
-
-describe.each([false, true])('banned HTTP sessions with a direct mount = %s', directHandler => {
   it('lets their browser sign out, and sign in as someone else', async () => {
-    const { site, admin, person, sessions } = await start('serial', { directHandler, plugins: [adminPlugin()] })
+    const { site, admin, person, sessions } = await start('serial', { plugins: [adminPlugin()] })
     const { browser, user } = await person()
     const other = await person()
     await admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: { banned: true } })
@@ -227,7 +225,7 @@ describe.each([false, true])('banned HTTP sessions with a direct mount = %s', di
   it.each([true, false])('counts for sessions in a secondary storage (and in the database: %s)', async (storeSessionInDatabase) => {
     const stored = new Map<string, string>()
     const { site, admin, person } = await start('serial', {
-      directHandler, plugins: [adminPlugin()], session: { storeSessionInDatabase },
+      plugins: [adminPlugin()], session: { storeSessionInDatabase },
       secondaryStorage: { get: (key) => stored.get(key) ?? null, set: (key, value) => { stored.set(key, value) }, delete: (key) => { stored.delete(key) } },
     })
     const { browser, user } = await person()
@@ -242,7 +240,7 @@ describe.each([false, true])('banned HTTP sessions with a direct mount = %s', di
   }, 60_000)
 
   it('starts again when its end moves, and so does the session', async () => {
-    const { site, person } = await start('serial', { directHandler, plugins: [adminPlugin()] })
+    const { site, person } = await start('serial', { plugins: [adminPlugin()] })
     const { browser, user } = await person()
     const set = (data: object) => site.payload.db.updateOne({ collection: 'users', id: user.id, data })
     await set({ banned: true, banExpires: new Date(Date.now() - 1000).toISOString() })
@@ -254,7 +252,7 @@ describe.each([false, true])('banned HTTP sessions with a direct mount = %s', di
   }, 60_000)
 
   it('that has ended, or is lifted, is none', async () => {
-    const { site, admin, person, sessions } = await start('serial', { directHandler, plugins: [adminPlugin()] })
+    const { site, admin, person, sessions } = await start('serial', { plugins: [adminPlugin()] })
     const { browser, user } = await person()
     const set = (data: object) => admin.fetch(`/users/${user.id}`, { method: 'PATCH', body: data })
     expect((await set({ banned: true, banExpires: new Date(Date.now() - 1000).toISOString() })).status).toBe(200)
@@ -276,7 +274,7 @@ describe.each([false, true])('banned HTTP sessions with a direct mount = %s', di
   }, 60_000)
 
   it.each(['serial', 'uuid'] as IDType[])('leaves an administrator who signs in as someone alone, unless one of the two is banned (%s ids)', async (idType) => {
-    const { site, admin, adminUser, person, sessions } = await start(idType, { directHandler, plugins: [adminPlugin()] })
+    const { site, admin, adminUser, person, sessions } = await start(idType, { plugins: [adminPlugin()] })
     const second = await person()
     const { user } = await person()
     await admin.fetch(`/users/${second.user.id}`, { method: 'PATCH', body: { role: 'admin' } })
@@ -304,7 +302,7 @@ describe.each([false, true])('banned HTTP sessions with a direct mount = %s', di
 
   it('means nothing to a site without the admin plugin', async () => {
     const { site, person, sessions } = await start('serial', {
-      directHandler, usersFields: [{ name: 'banned', type: 'checkbox' }],
+      usersFields: [{ name: 'banned', type: 'checkbox' }],
       usersAccess: { read: isAdminOrSelf(), create: isAdmin(), update: isAdmin(), delete: isAdmin() },
     })
     const { browser, user } = await person()
