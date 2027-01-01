@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.41.2] - 2027-01-01
+
+There is no migration and no change to your config, unless one of your own fields has a function as its default (see below).
 
 ### Security
 
@@ -14,7 +16,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - On Payload 3, a filter mixing AND and OR could change or delete records that matched an OR condition but failed a required AND condition. Reads and writes now require every AND condition and at least one of the OR alternatives.
-
 - A Payload hook that refused sign-up could give the caller an empty success response. Better Auth now returns the hook’s 4xx status and shows the message only when the hook marked it public. A missing collection or other internal Payload error now fails without exposing database details.
 - Setting `usePlural: false` on `betterAuthCollections()` now works throughout sign-up, sessions, API keys, organization membership and user deletion. To keep a collection named `users` in singular mode, set Better Auth’s `user.modelName` to `users`. Relationships use the configured collection name when you rename a user or plugin model.
 - Prefix and suffix filters could count, change or delete rows that only contained the search text. Prefix and suffix matching now distinguishes capitals by default, as in Better Auth’s other adapters, and treats spaces, `%` and `_` literally. For `findMany` and `count`, `contains` uses Payload’s own matching unless you request `mode: 'insensitive'`. Admin user search therefore still ignores capitals, and on SQL databases `%` and `_` in that search are wildcards. Single-record lookups and writes using `contains` match case by default, so a search for `john` can list `John` while a deletion using the same filter leaves `John` in place. An unsupported operator reports an error.
