@@ -21,6 +21,7 @@ import { getAuthTables } from 'better-auth/db'
 import type { FirstUserAdminOptions } from '../utils/firstUserAdmin.js'
 import { isAdmin, isAdminField, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
 import { isSessionUser } from '../utils/credential.js'
+import { payloadMajor } from '../plugin/startupChecks.js'
 import { pluralize } from '../utils/collectionSlug.js'
 import { AUTH_MODELS, markWithModel } from '../utils/generatePermissions.js'
 import { checkBeforeDelete, deleteRecordsWithUsers, userRecords, type DeleteUserOptions } from './deleteUser.js'
@@ -50,8 +51,9 @@ export type BetterAuthCollectionsOptions = {
   /**
    * Custom access control for generated collections.
    * By default, only admins can read/delete, and create/update are disabled.
-   * An operation you leave out is for administrators. API keys and OAuth tokens are
-   * refused whatever the rules say; `customizeCollection` has the last word.
+   * An operation you leave out is for administrators. API keys and OAuth tokens
+   * require an explicit rule in customizeCollection. All rules are scoped to
+   * identities from the Better Auth users collection.
    */
   access?: CollectionConfig['access']
 
@@ -333,7 +335,7 @@ export function createFirstUserAdminHooks(
 
     // Honor an incoming role only for an authenticated admin; otherwise force
     // the default. Applied in both the success and error branches (fail closed).
-    const byAdmin = hasAnyRole(req?.user, [adminRole], roleField)
+    const byAdmin = matchesUserCollection(req.user, usersSlug) && hasAnyRole(req.user, [adminRole], roleField)
     const resolvedRole = byAdmin ? (data[roleField] ?? defaultRole) : defaultRole
     const inTransaction = Boolean(req.transactionID)
 
@@ -627,7 +629,7 @@ function collectionFields(
     if (existingFields) {
       if (fieldKey === TWO_FACTOR_FLAG) field.admin = { readOnly: true }
       if (modelKey === 'user' && fieldDef.input === false) {
-        field.access = { update: fieldKey === TWO_FACTOR_FLAG ? onlyBetterAuth : notOnOwnRecord(name, adminRoles) }
+        field.access = { update: fieldKey === TWO_FACTOR_FLAG ? onlyBetterAuth : notOnOwnRecord(name, adminRoles, collectionSlugs.user) }
       }
     }
 
@@ -674,7 +676,7 @@ function generateCollection(
       group: adminGroup,
       ...text.admin,
     },
-    access: refuseTokens(customAccess ? withDefaults(customAccess) : defaultAccess),
+    access: restrictAccess(customAccess ? withDefaults(customAccess) : defaultAccess, isSessionUser),
     fields,
     ...(indexes.length > 0 && { indexes }),
     timestamps: true,
@@ -706,13 +708,17 @@ function withDefaults(access: CollectionAccess): CollectionAccess {
   return { read: isAdmin(), create: isAdmin(), update: isAdmin(), delete: isAdmin(), ...Object.fromEntries(given) }
 }
 
-/** No API key or OAuth token reads or changes sessions, accounts or keys, whoever owns it and whatever its scopes name. */
-function refuseTokens(access: CollectionAccess): CollectionAccess {
+// Server-supplied documents can lack the collection attached by HTTP authentication.
+function matchesUserCollection(user: PayloadRequest['user'], slug: string): boolean {
+  return !user?.collection || user.collection === slug
+}
+
+function restrictAccess(access: CollectionAccess, accepts: (user: PayloadRequest['user']) => boolean): CollectionAccess {
   type Rule = (args: { req: PayloadRequest }) => unknown
   return Object.fromEntries(
     Object.entries(access as Record<string, Rule>).map(([operation, rule]) => [
       operation,
-      (args: { req: PayloadRequest }) => (args.req.user && !isSessionUser(args.req.user) ? false : rule(args)),
+      (args: { req: PayloadRequest }) => (!args.req.user || accepts(args.req.user)) && rule(args),
     ])
   )
 }
@@ -871,9 +877,10 @@ function withField(fields: Field[], name: string, change: (field: Field) => Fiel
  * Payload leaves a refused field out and saves the rest. So that nobody takes that for a
  * success, a request that would have changed one fails.
  */
-function notOnOwnRecord(name: string, adminRoles: string[]): FieldAccess {
+function notOnOwnRecord(name: string, adminRoles: string[], userSlug: string): FieldAccess {
   const isAdministrator = isAdminField({ adminRoles })
   return (args) => {
+    if (!matchesUserCollection(args.req.user, userSlug)) return false
     if (String(args.req.user?.id) !== String(args.id) || isAdministrator(args)) return true
     const { doc, siblingData } = args as { doc?: Record<string, unknown>; siblingData?: Record<string, unknown> }
     const sent = siblingData?.[name]
@@ -1146,7 +1153,10 @@ export function betterAuthCollections(
         collection = customizeCollection(modelKey, collection)
       }
 
-      generatedCollections.push(collection)
+      // A site can replace access or enable versions in customizeCollection.
+      const rules = withDefaults(collection.access ?? {})
+      if (payloadMajor === 3 && collection.versions && !rules.readVersions) rules.readVersions = isAdmin()
+      generatedCollections.push({ ...collection, access: restrictAccess(rules, user => matchesUserCollection(user, usersSlug)) })
     }
 
     // Merge: replace augmented collections, add new ones

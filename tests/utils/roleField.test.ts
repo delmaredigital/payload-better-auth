@@ -285,12 +285,17 @@ describe('createFirstUserAdminHooks honors roleField for the creating admin', ()
   }
 
   it('an admin identified by `roles` may assign a role', async () => {
-    const data = await call({ id: 1, roles: ['admin'] }, { roles: ['editor'] })
+    const data = await call({ collection: 'users', id: 1, roles: ['admin'] }, { roles: ['editor'] })
     expect(data.roles).toEqual(['editor'])
   })
 
+  it('uses the default role when an administrator of another collection performs the create', async () => {
+    const data = await call({ collection: 'customers', id: 1, roles: ['admin'] }, { roles: ['editor'] })
+    expect(data.roles).toBe('user')
+  })
+
   it('a `role: admin` user without admin in `roles` cannot', async () => {
-    const data = await call({ id: 1, role: 'admin', roles: ['user'] }, { roles: ['admin'] })
+    const data = await call({ collection: 'users', id: 1, role: 'admin', roles: ['user'] }, { roles: ['admin'] })
     expect(data.roles).toBe('user')
   })
 })

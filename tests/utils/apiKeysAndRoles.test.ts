@@ -37,6 +37,21 @@ describe.each(Object.entries(helpers))('%s', (_name, helper) => {
   })
 })
 
+describe('collection-scoped access helpers', () => {
+  const helpers = [isAdmin, isAdminField, hasAdminRoles, isAdminOrSelf, canUpdateOwnFields]
+  for (const helper of helpers) {
+    it(`${helper.name} checks the collection before accepting a role or an ID`, async () => {
+      const ask = (collection?: string, role = 'admin', userSlug?: string) =>
+        helper({ userSlug })({ req: { user: { id: 1, role, collection } }, id: 1, data: { name: 'Member' } } as never)
+      expect(await ask('staff', 'admin', 'staff')).toBe(true)
+      expect(await ask(undefined, 'admin', 'staff')).toBe(false)
+      expect(await ask('customers', 'admin', 'staff')).toBe(false)
+      expect(await ask('customers', 'user', 'staff')).toBe(false)
+      expect(await ask('customers')).toBe(true)
+    })
+  }
+})
+
 describe('the plain role checks', () => {
   const key = { roles: ['admin'], apiKeyScopes: [] }
 
@@ -46,6 +61,19 @@ describe('the plain role checks', () => {
     expect(hasAnyRole(key, ['admin'], { roleField: 'roles', allowTokens: true })).toBe(true)
     expect(hasAllRoles({ roles: ['admin'] }, ['admin'], { roleField: 'roles' })).toBe(true)
     expect([isSessionUser(key), isSessionUser({ oauthScopes: [] }), isSessionUser(person), isSessionUser(null)]).toEqual([false, false, true, false])
+  })
+
+  it('requires the configured collection for named role helpers, including opted-in tokens', async () => {
+    const options = { roleField: 'roles', userSlug: 'staff', allowTokens: true }
+    for (const collection of ['customers', 'staff']) {
+      const user = { ...key, collection }
+      const expected = collection === 'staff'
+      expect(hasAnyRole(user, ['admin'], options)).toBe(expected)
+      expect(hasAllRoles(user, ['admin'], options)).toBe(expected)
+      for (const helper of [hasRole, hasRoleField, requireAllRoles]) {
+        expect(await helper(['admin'], options)({ req: { user } } as never)).toBe(expected)
+      }
+    }
   })
 
   it('keep taking the role field as a string', async () => {

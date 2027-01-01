@@ -48,6 +48,8 @@ function textMatch({ operator, value, mode }: Clause): ((text: string) => boolea
 /** Use database expressions inside Payload's IN predicate so sorting, hooks and bulk operations keep the same filter. */
 function substringWhere(payload: BasePayload, collection: CollectionSlug, { field, operator, value, mode }: Clause): Where | undefined {
   if (!substrings.has(operator) || mode === 'insensitive' || typeof value !== 'string' || value.includes('\0')) return
+  // In limited-parameter mode Payload accepts only literal IDs in this list.
+  if ('limitedBoundParameters' in payload.db && payload.db.limitedBoundParameters) return
   const collectionConfig = payload.collections?.[collection]?.config
   // Operation hooks may clone the filter. Drizzle expressions cannot be cloned.
   if (collectionConfig?.hooks?.beforeOperation?.length || collectionConfig?.hooks?.afterOperation?.length) return
@@ -93,36 +95,42 @@ async function literalWhere(
   req?: { transactionID: string | number },
 ): Promise<Where> {
   const { field, value, operator, mode } = clause
-  const include = new Set<string>()
+  const byID = 'limitedBoundParameters' in payload.db && payload.db.limitedBoundParameters === true
+  const include = new Set<string | number>()
   // A simple, case-sensitive substring can only narrow the candidates. Wildcards,
   // tokenized phrases and case folding vary across Payload databases.
-  const narrow = mode !== 'insensitive' && typeof value === 'string' && /^[a-z0-9]+$/i.test(value)
+  // D1's 50-byte LIKE pattern includes the two surrounding wildcards.
+  const narrow = mode !== 'insensitive' && typeof value === 'string' && /^[a-z0-9]+$/i.test(value) &&
+    (!byID || value.length <= 48)
   const locale = payload.config?.localization ? payload.config.localization.defaultLocale : undefined
   const localized = locale && payload.collections?.[collection]?.config.flattenedFields?.some(f => f.name === field && f.localized)
   for (let page = 1; ; page++) {
     // Compare the stored field. Local API afterRead hooks may redact or format it.
-    const result = await payload.db.find<Record<string, unknown>>({
+    const result = await payload.db.find<Record<string, unknown> & { id: string | number }>({
       req, collection, page, limit: 256, sort: 'id', pagination: true,
       locale,
-      select: { [field]: true }, where: narrow ? { [field]: { contains: value } } : {},
+      select: { [field]: true, ...(byID && { id: true }) }, where: narrow ? { [field]: { contains: value } } : {},
     })
     for (const row of result.docs) {
       const raw = row[field]
       const stored: unknown = localized && raw && typeof raw === 'object' ? Reflect.get(raw, locale) : raw
       if (stored == null) continue
       if (typeof stored !== 'string') throw new Error(`[payload-adapter] '${operator}' requires text in '${field}'`)
-      if (matches(stored)) include.add(stored)
+      if (matches(stored)) include.add(byID ? row.id : stored)
     }
     // Each value uses a SQL bind parameter. Refuse an oversized predicate
     // before sending any part of a mutation to the database.
-    if ((payload.db.name === 'sqlite' && include.size > 32_766) ||
+    if ((!byID && payload.db.name === 'sqlite' && include.size > 32_766) ||
         (payload.db.name === 'postgres' && include.size > 65_535)) {
       throw new RangeError(`[payload-adapter] Too many distinct values match '${operator}' on '${field}' for one SQL statement`)
     }
     if (!result.hasNextPage) break
   }
   const alternatives: Where[] = []
-  if (include.size) alternatives.push({ [field]: { in: [...include] } })
+  if (include.size) {
+    const filter = { [byID ? 'id' : field]: { in: [...include] } }
+    alternatives.push(byID && narrow ? { and: [filter, { [field]: { contains: value } }] } : filter)
+  }
   if (operator === 'ne') alternatives.push({ [field]: { exists: false } })
   if (alternatives.length > 1) return { or: alternatives }
   return alternatives[0] ?? { id: { exists: false } }

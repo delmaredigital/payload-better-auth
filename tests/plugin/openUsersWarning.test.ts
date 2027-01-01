@@ -1,3 +1,5 @@
+import type { BetterAuthOptions } from 'better-auth'
+import { admin } from 'better-auth/plugins'
 import { apiKey } from '@better-auth/api-key'
 import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { buildConfig, type Access, type CollectionConfig, type Config, type Field, type Plugin } from 'payload'
@@ -6,13 +8,14 @@ import {
   betterAuthStrategy, canUpdateOwnFields, createBetterAuthPlugin, isAdmin, isAdminField, isAdminOrSelf, isAuthenticated,
   isSessionUser, requirePermission,
 } from '../../src/index.js'
+import { onPayload4 } from '../setup/major.js'
 import { warnAboutOpenRules } from '../../src/plugin/startupChecks.js'
 
-const closed = { create: isAdmin(), update: isAdmin(), delete: isAdmin() }
+const closed = { read: isAdminOrSelf(), create: isAdmin(), update: isAdmin(), delete: isAdmin() }
 const role: Field = { name: 'role', type: 'text', defaultValue: 'user' }
 
 /** What the plugin says at startup about a users collection with these rules, once Payload has finished the config. */
-async function warnings(access: CollectionConfig['access'], fields: Field[] = [role], { plugins = [], ...config }: Partial<Config> = {}) {
+async function warnings(access: CollectionConfig['access'], fields: Field[] = [role], { plugins = [], ...config }: Partial<Config> = {}, options?: BetterAuthOptions) {
   const warn = vi.spyOn(console, 'warn').mockClear().mockImplementation(() => {})
   const sanitized = await buildConfig({
     secret: 'secret',
@@ -24,7 +27,7 @@ async function warnings(access: CollectionConfig['access'], fields: Field[] = [r
     ...config,
     plugins: [createBetterAuthPlugin({ createAuth: () => ({}) }), ...plugins],
   })
-  await warnAboutOpenRules({ config: sanitized, db: { defaultIDType: 'number' } } as never)
+  await warnAboutOpenRules({ config: sanitized, db: { defaultIDType: 'number' } } as never, options && { options })
   return warn.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('SECURITY')).join()
 }
 
@@ -70,8 +73,73 @@ describe('the warning about an open users collection', () => {
     expect(await warnings(closed, [role], { plugins: [setAccess({ ...closed, update: undefined })] })).toMatch(ownRole)
   })
 
+  it('asks the sanitized version rule only when Users keeps versions', async () => {
+    const users = { slug: 'users', auth: { disableLocalStrategy: true, strategies: [betterAuthStrategy()] }, fields: [role] }
+    async function message(versions: boolean, readVersions?: Access) {
+      return warnings({}, [], { collections: [{ ...users, versions, access: { ...closed, ...(readVersions && { readVersions }) } }] })
+    }
+    expect(await message(false, () => true)).toBe('')
+    expect(await message(true, () => true)).toContain('access.readVersions')
+    expect(await message(true, isAdminOrSelf())).toContain('access.readVersions')
+    expect(await message(true, ({ id }) => id === undefined)).toContain('access.readVersions')
+    if (!onPayload4) {
+      expect(await message(true, ({ id, req }) => id === req.user?.id)).toContain('access.readVersions')
+    }
+    expect(await message(true, isAdmin())).toBe('')
+    expect((await message(true)).includes('access.readVersions')).toBe(!onPayload4)
+  })
+
+  it('identifies cross-collection operations and names the target slug in the fix', async () => {
+    const users = { slug: 'staff', auth: { disableLocalStrategy: true, strategies: [betterAuthStrategy()] }, fields: [role], versions: false }
+    const customers = { slug: 'customers', auth: true, fields: [role] }
+    const options = { userSlug: 'staff' }
+    const access = { read: isAdminOrSelf(options), create: isAdmin(options), update: canUpdateOwnFields(options), delete: isAdmin(options) }
+    const message = (rules: typeof access, multi = true) =>
+      warnings({}, [], {
+        admin: { user: 'staff' },
+        collections: [{ ...users, fields: [{ ...role }], access: rules }, ...(multi ? [{ ...customers, fields: [{ ...role }] }] : [])],
+      })
+    expect(await message(access)).toBe('')
+    const loose = { ...access, read: isAdminOrSelf(), update: canUpdateOwnFields(), delete: isAdmin() }
+    const warning = await message(loose)
+    expect(warning).toContain('"customers"')
+    expect(warning).toContain('read, update, delete')
+    expect(warning).toContain("userSlug: 'staff'")
+    expect(await message(loose, false)).toBe('')
+    expect(await message({ ...access, read: ({ req }) => ({ id: { equals: req.user?.id } }) }))
+      .toContain('to use: read.')
+  })
+
   it('leaves collections alone that do not sign in with Better Auth', async () => {
     expect(await warnings(closed, [role], { collections: [{ slug: 'users', auth: true, fields: [] }] })).toBe('')
+  })
+})
+
+describe('the warning about Better Auth role input', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const check = (options: BetterAuthOptions, roleField = 'role') =>
+    warnings(closed, [role], { custom: { betterAuth: { roleField } } }, options)
+
+  it('warns for an input field even when it overrides the admin plugin', async () => {
+    for (const plugins of [[], [admin()]]) {
+      const message = await check({ plugins, user: { additionalFields: { role: { type: 'string' } } } })
+      expect(message).toContain('user.additionalFields.role')
+      expect(message).toContain('input: false')
+      expect(message).toMatch(/check who has the admin role/i)
+    }
+  })
+
+  it('matches the stored role field and names the Better Auth field to fix', async () => {
+    const options = { user: { additionalFields: { tier: { type: 'string', fieldName: 'siteRole', input: true } } } } as const
+    expect(await check(options, 'siteRole')).toContain('user.additionalFields.tier')
+    expect(await check(options, 'tier')).toBe('')
+  })
+
+  it('stays quiet for an absent or protected field, including the admin plugin default', async () => {
+    expect(await check({})).toBe('')
+    expect(await check({ plugins: [admin()] })).toBe('')
+    expect(await check({ user: { additionalFields: { role: { type: 'string', input: false } } } })).toBe('')
   })
 })
 

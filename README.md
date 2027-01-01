@@ -107,6 +107,8 @@ People can change their own name, and admins can change everything. Sign-up goes
 through Better Auth and does not need `create`. These helpers refuse API keys
 and OAuth access tokens; to let them in, see the [API keys guide](https://plugins.delmaredigital.com/docs/better-auth/guides/api-keys).
 
+If your site has a second auth collection, pass `userSlug: 'users'` (or your Better Auth users collection slug) to the role and self-access helpers on your users collection.
+
 Every `additionalFields` entry needs a matching field here. Scalars map to the
 obvious Payload type; an array-typed one (`string[]` / `number[]`) needs a field
 that stores an array — `json`, or `select` with `hasMany: true` — because the
