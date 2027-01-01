@@ -688,12 +688,12 @@ describe('payloadAdapter', () => {
 
       await adapter.count({
         model: 'user',
-        where: [{ field: 'email', value: 'test', operator: 'contains' }],
+        where: [{ field: 'email', value: 'test', operator: 'eq' }],
       })
 
       expect(mockPayload.count).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { email: { contains: 'test' } },
+          where: { email: { equals: 'test' } },
         })
       )
     })
@@ -724,4 +724,52 @@ describe('payloadAdapter', () => {
       consoleSpy.mockRestore()
     })
   })
+})
+
+describe('literal text lookups', () => {
+  const model = 'user'
+  const makeAdapter = () => {
+    const users = ['xMay %_ Day', 'May %_ Day', 'MAY %_ DAY', 'May XX Day'].map((name, i) => ({ id: String(i + 1), name }))
+    return payloadAdapter({ payloadClient: createMockPayload({ documents: { users } }) })({
+      advanced: { database: { generateId: 'uuid' } },
+    })
+  }
+  const where = [{ field: 'name', value: 'May %_', operator: 'starts_with' as const }]
+  it('counts only a literal prefix', async () => {
+    expect(await makeAdapter().count({ model, where })).toBe(1)
+  })
+  it.each(['update', 'updateMany', 'delete', 'deleteMany'] as const)('%s preserves substring-only matches', async method => {
+    const adapter = makeAdapter()
+    await adapter[method]({ model, where, update: { name: 'changed' } })
+    expect(await adapter.findOne({ model, where: [{ field: 'id', value: '1' }] })).toMatchObject({ name: 'xMay %_ Day' })
+    expect(await adapter.count({ model, where })).toBe(0)
+  })
+  it.each(['eq', 'in', 'ends_with', 'contains'] as const)('matches case-insensitive %s literally', async operator => {
+    const value = operator === 'in' ? ['may %_ day'] : operator === 'eq' ? 'may %_ day' : '%_ day'
+    const rows = await makeAdapter().findMany<{ id: string }>({ model, where: [{ field: 'name', mode: 'insensitive', operator, value }] })
+    expect(rows.map(row => row.id)).toEqual(operator === 'eq' || operator === 'in' ? ['2', '3'] : ['1', '2', '3'])
+  })
+  it('names an unknown operator', async () => {
+    await expect(makeAdapter().count({ model, where: [{ field: 'name', value: 'text', operator: 'typo' as never }] })).rejects.toThrow('typo')
+  })
+})
+
+it('matches literal punctuation and spaces on Payload SQL before paginating or deleting', async () => {
+  const { startSite } = await import('../payload/site.js')
+  const site = await startSite('serial')
+  try {
+    const adapter = payloadAdapter({ payloadClient: site.payload })({ advanced: { database: { generateId: 'serial' } } })
+    const names = ['A %_, B', 'a %_, b', 'A 00, B', 'A', 'B', 'z A %_, B']
+    for (const [i, name] of names.entries()) {
+      await site.payload.create({ collection: 'users', data: { email: i + '@example.test', name }, overrideAccess: true })
+    }
+    const query = { model: 'user', where: [{ field: 'name', operator: 'starts_with' as const, mode: 'insensitive' as const, value: 'a %_, b' }] }
+    expect(await adapter.count(query)).toBe(2)
+    const rows = await adapter.findMany({ ...query, sortBy: { field: 'id', direction: 'asc' }, offset: 1, limit: 1 })
+    expect(rows).toMatchObject([{ name: names[1] }])
+    expect(await adapter.deleteMany(query)).toBe(2)
+    expect((await site.payload.find({ collection: 'users', sort: 'id', overrideAccess: true })).docs.map(row => row.name)).toEqual(names.slice(2))
+  } finally {
+    await site.payload.destroy()
+  }
 })

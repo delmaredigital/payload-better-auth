@@ -8,6 +8,9 @@
  */
 
 import { APIError } from 'payload'
+import { APIError as BetterAuthError } from 'better-auth/api'
+import { pluralize, usesPlural } from '../utils/collectionSlug.js'
+import { assertKnownOperator, payloadWhere, type Clause } from './where.js'
 import { userTakesRecords } from './deleteUser.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
@@ -69,6 +72,23 @@ const _adapterImplementsCustomAdapter: Exclude<
   ? true
   : never = true
 void _adapterImplementsCustomAdapter
+
+// Payload and Better Auth both call their error APIError. Other Payload errors
+// (including ValidationError) already follow Better Auth's regular error path.
+function withPayloadErrors(run: (...args: never[]) => Promise<unknown>) {
+  return (...args: never[]) => run(...args).catch((error: unknown) => {
+    // A host can load Payload from a different copy of the peer dependency.
+    if (!error || typeof error !== 'object' || !('name' in error) || error.name !== 'APIError') throw error
+    if (!(error instanceof APIError) && 'statusCode' in error && typeof error.statusCode === 'number') throw error
+    const { status, message, isPublic } = error as Partial<APIError>
+    if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500) {
+      throw new BetterAuthError(status as ConstructorParameters<typeof BetterAuthError>[0], {
+        message: isPublic === true ? message : 'Request refused',
+      })
+    }
+    throw new Error('Payload database operation failed', { cause: error })
+  })
+}
 
 /**
  * Detect the database type from the Payload instance.
@@ -207,53 +227,15 @@ export function payloadAdapter({
       : payloadClient
   }
 
-
-  function convertOperator(
-    operator: string,
-    value: unknown,
-    dbType: DbType
-  ): Record<string, unknown> {
-    switch (operator) {
-      case 'eq':
-        return { equals: value }
-      case 'ne':
-        return { not_equals: value }
-      case 'gt':
-        return { greater_than: value }
-      case 'gte':
-        return { greater_than_equal: value }
-      case 'lt':
-        return { less_than: value }
-      case 'lte':
-        return { less_than_equal: value }
-      case 'in':
-        return { in: value }
-      case 'not_in':
-        return { not_in: value }
-      case 'contains':
-        return { contains: value }
-      case 'starts_with':
-      case 'ends_with':
-        // Payload's `like`/`contains` are NOT anchored — they match words/
-        // substrings anywhere and are case-insensitive, so `${value}%` is not a
-        // prefix anchor. There is no anchored operator in Payload's where DSL.
-        // We narrow at the DB with `contains` and then anchor the match exactly
-        // in a post-filter (see applyAnchorFilter in findOne/findMany).
-        return { contains: value }
-      default:
-        return { equals: value }
-    }
-  }
-
   /**
    * Extract single ID from where clause for optimization
    */
   function extractSingleId(
-    where: Array<{ field: string; value: unknown; operator: string }>
+    where: Clause[]
   ): string | number | null {
     if (where.length !== 1) return null
     const w = where[0]
-    if (w.field === 'id' && w.operator === 'eq') {
+    if (w.field === 'id' && w.operator === 'eq' && (w.mode !== 'insensitive' || typeof w.value === 'number')) {
       const value = w.value
       if (typeof value === 'string' || typeof value === 'number') {
         return value
@@ -284,19 +266,16 @@ export function payloadAdapter({
       )
     }
 
-    // Warn if modelName appears to be already plural (ends with 's')
-    // With usePlural: true, providing 'users' would become 'userss'
-    const coreModels = ['user', 'session', 'account', 'verification'] as const
-    for (const model of coreModels) {
-      const modelName = options[model]?.modelName
-      if (modelName && modelName.endsWith('s')) {
-        console.warn(
-          `[payload-adapter] Warning: modelName '${modelName}' for '${model}' appears to be plural. ` +
-            `Use singular form (e.g., '${modelName.slice(0, -1)}') - it gets pluralized automatically. ` +
-            `Using plural names will result in double-pluralization (e.g., '${modelName}s').`
-        )
+    function warnPluralModelNames(payload: BasePayload) {
+      if (!usesPlural(payload.config)) return
+      for (const model of ['user', 'session', 'account', 'verification'] as const) {
+        const name = options[model]?.modelName
+        if (name?.endsWith('s')) {
+          console.warn(`[payload-adapter] Warning: modelName '${name}' for '${model}' appears to be plural. Its Payload collection slug is '${name}'.`)
+        }
       }
     }
+    if (typeof payloadClient !== 'function') warnPluralModelNames(payloadClient)
 
     // Better Auth reads the root adapter's capability in the continuation of
     // await adapter.transaction(). Enter before yielding so that continuation
@@ -362,6 +341,7 @@ export function payloadAdapter({
       if (!resolvePromise) {
         resolvePromise = resolvePayloadClient().then((p) => {
           resolvedPayload = p
+          if (typeof payloadClient === 'function') warnPluralModelNames(p)
           if (!resolvedDbType) {
             resolvedDbType = detectDbType(p)
             if (enableDebugLogs) {
@@ -376,7 +356,7 @@ export function payloadAdapter({
 
     // Create the adapter using createAdapterFactory
     // The factory handles all schema-aware transformations for us
-    const createAdapter = (scope?: PayloadTransaction): DBAdapter => createAdapterFactory({
+    const factory = (scope?: PayloadTransaction) => createAdapterFactory({
       config: scope ? { ...factoryConfig, transaction: false } : factoryConfig,
       adapter: ({
         schema,
@@ -391,6 +371,7 @@ export function payloadAdapter({
         }
 
         async function atomicWrite(args: Parameters<typeof postgresAtomic>[0]) {
+          for (const clause of args.where ?? []) assertKnownOperator(clause.operator ?? 'eq')
           if (!scope) return postgresAtomic(args)
           return scope.run(() => postgresAtomic({ ...args, transactionID: scope.transactionID }))
         }
@@ -482,59 +463,11 @@ export function payloadAdapter({
           })
         }
 
-        /**
-         * Convert Better Auth where clause to Payload where clause.
-         * The factory already handles field name transforms, so we just
-         * convert to Payload's unique where format.
-         */
-        function convertWhereToPayload(
-          where: Array<{
-            field: string
-            value: unknown
-            operator: string
-            connector?: string
-          }>
-        ): PayloadWhere {
-          if (!where || where.length === 0) return {}
-
-          if (where.length === 1) {
-            const w = where[0]
-            return {
-              [w.field]: convertOperator(w.operator, w.value, resolvedDbType ?? 'postgres'),
-            }
-          }
-
-          const andConditions = where.filter((w) => w.connector !== 'OR')
-          const orConditions = where.filter((w) => w.connector === 'OR')
-
-          const result: PayloadWhere = {}
-
-          if (andConditions.length > 0) {
-            result.and = andConditions.map((w) => ({
-              [w.field]: convertOperator(w.operator, w.value, resolvedDbType ?? 'postgres'),
-            }))
-          }
-
-          if (orConditions.length > 0) {
-            result.or = orConditions.map((w) => ({
-              [w.field]: convertOperator(w.operator, w.value, resolvedDbType ?? 'postgres'),
-            }))
-          }
-
-          return result
-        }
-
-        // Get Payload collection slug from model name
-        // Uses factory's getModelName which respects BetterAuthOptions.modelName config
-        // Better Auth always appends 's' (jwks → jwkss), and has already done so by the time
-        // `model` reaches us. pluralize() in collections.ts leaves names ending in 's' alone,
-        // so removing one 's' from any 'ss' name gives the slug that was generated.
+        // The factory appends exactly one s, even to jwks. The Payload client
+        // (and therefore the site's naming convention) may only now be available.
         const getCollection = (model: string): CollectionSlug => {
-          const name = getModelName(model)
-          if (name.endsWith('ss')) {
-            return name.slice(0, -1) as CollectionSlug
-          }
-          return name as CollectionSlug
+          const base = getModelName(model).slice(0, -1)
+          return usesPlural(resolvedPayload?.config) ? pluralize(base) : base
         }
 
         // Payload throws a 404 APIError when an id-targeted op finds no doc.
@@ -552,41 +485,9 @@ export function payloadAdapter({
         const mapSortField = (model: string, field: string): string =>
           fieldRenameByModel.get(model)?.[field] ?? field
 
-        // starts_with/ends_with are narrowed to `contains` at the DB (Payload has
-        // no anchored operator). Anchor them precisely here on the fetched rows.
-        // `where` field names are already mapped to Payload names by the factory,
-        // so `field` matches the doc keys. Matching is case-insensitive to mirror
-        // Payload's like/contains behavior.
-        type WhereClause = { field: string; value: unknown; operator: string }
-        const getAnchorClauses = (where?: WhereClause[]): WhereClause[] =>
-          (where ?? []).filter(
-            (w) => w.operator === 'starts_with' || w.operator === 'ends_with'
-          )
-        const matchesAnchors = (
-          doc: Record<string, unknown>,
-          anchors: WhereClause[]
-        ): boolean =>
-          anchors.every((a) => {
-            const v = doc[a.field]
-            if (typeof v !== 'string' || typeof a.value !== 'string') return false
-            const hay = v.toLowerCase()
-            const needle = a.value.toLowerCase()
-            return a.operator === 'starts_with'
-              ? hay.startsWith(needle)
-              : hay.endsWith(needle)
-          })
-
-        // Fetch the single row a `where` selects, honoring the id fast-path and
-        // the anchored-operator post-filter. Shared by consumeOne/incrementOne,
-        // which need the row (and its id) before they can write.
         const findOneDoc = async (
-          model: string,
-          where: WhereClause[],
-          req?: LocalRequest,
+          payload: BasePayload, collection: CollectionSlug, where: Clause[], filter: PayloadWhere, req?: LocalRequest,
         ): Promise<Record<string, unknown> | null> => {
-          const payload = await getPayload()
-          const collection = getCollection(model)
-
           const id = extractSingleId(where)
           if (id !== null) {
             try {
@@ -604,20 +505,8 @@ export function payloadAdapter({
             }
           }
 
-          const anchors = getAnchorClauses(where)
-          const result = await payload.find({
-            req,
-            collection,
-            where: convertWhereToPayload(where),
-            limit: anchors.length > 0 ? 100 : 1,
-            depth: 0,
-            overrideAccess: true,
-          })
-          const docs =
-            anchors.length > 0
-              ? result.docs.filter((d) => matchesAnchors(d as Record<string, unknown>, anchors))
-              : result.docs
-          return (docs[0] as Record<string, unknown>) ?? null
+          const result = await payload.find({ req, collection, where: filter, limit: 1, depth: 0, overrideAccess: true })
+          return result.docs[0] ?? null
         }
 
         // Warn when input fields don't survive the write — i.e. Payload silently
@@ -731,22 +620,17 @@ export function payloadAdapter({
                 }
               }
 
-              const payloadWhere = convertWhereToPayload(where)
+              const filter = await payloadWhere(payload, collection, where, local)
 
               if (enableDebugLogs) {
-                debugLog('findOne query', { collection, payloadWhere: JSON.stringify(payloadWhere), resolvedDbType, idType })
+                debugLog('findOne query', { collection, payloadWhere: JSON.stringify(filter), resolvedDbType, idType })
               }
 
-              // With anchored operators, over-fetch and post-filter: a plain
-              // limit:1 on the `contains` narrowing could return a substring
-              // match that doesn't actually start/end with the value (false
-              // negative for findOne).
-              const anchors = getAnchorClauses(where as WhereClause[] | undefined)
               const result = await local(req => payload.find({
                 req,
                 collection,
-                where: payloadWhere,
-                limit: anchors.length > 0 ? 100 : 1,
+                where: filter,
+                limit: 1,
                 depth: join ? 1 : 0,
                 overrideAccess: true,
               }))
@@ -755,12 +639,7 @@ export function payloadAdapter({
                 debugLog('findOne result', { collection, totalDocs: result.totalDocs, found: result.docs.length > 0 })
               }
 
-              const docs =
-                anchors.length > 0
-                  ? result.docs.filter((d) => matchesAnchors(d as Record<string, unknown>, anchors))
-                  : result.docs
-              if (!docs[0]) return null
-              return docs[0]
+              return result.docs[0] ?? null
             } catch (error) {
               // Do NOT log `where` values here: findOne on sessions is keyed by
               // raw session token, verifications by OTP, apikeys by key hash —
@@ -796,68 +675,27 @@ export function payloadAdapter({
               })
             }
 
-            const payloadWhere = where ? convertWhereToPayload(where) : {}
             const effectiveLimit = limit ?? 100
 
-            // Payload paginates by `page`, not `offset`. Deriving a page as
-            // `floor(offset/limit)+1` is only correct when offset is an exact
-            // multiple of limit; Better Auth passes arbitrary offsets (e.g.
-            // admin listUsers). When offset is not aligned, over-fetch from
-            // page 1 and slice to the true offset.
             const sort = sortBy
               ? `${sortBy.direction === 'desc' ? '-' : ''}${mapSortField(model, sortBy.field)}`
               : undefined
 
-            // Anchored operators (starts_with/ends_with) require post-filtering,
-            // which can't be combined with DB-level pagination. Scan a bounded
-            // window from page 1, anchor-filter, then apply offset/limit in
-            // memory. `contains` narrows the scan first, so 1000 covers realistic
-            // result sets; deeper pagination on anchored operators is best-effort.
-            const anchors = getAnchorClauses(where as WhereClause[] | undefined)
-            if (anchors.length > 0) {
-              const scan = await local(req => payload.find({
-                req,
-                collection,
-                where: payloadWhere,
-                limit: 1000,
-                page: 1,
-                sort,
-                depth: join ? 1 : 0,
-                overrideAccess: true,
-              }))
-              const filtered = scan.docs.filter((d) =>
-                matchesAnchors(d as Record<string, unknown>, anchors)
-              )
-              const start = offset ?? 0
-              return filtered.slice(start, start + effectiveLimit)
-            }
-
-            if (offset && offset % effectiveLimit !== 0) {
-              const result = await local(req => payload.find({
-                req,
-                collection,
-                where: payloadWhere,
-                limit: offset + effectiveLimit,
-                page: 1,
-                sort,
-                depth: join ? 1 : 0,
-                overrideAccess: true,
-              }))
-              return result.docs.slice(offset)
-            }
-
-            const result = await local(req => payload.find({
-              req,
-              collection,
-              where: payloadWhere,
-              limit: effectiveLimit,
-              page: offset ? offset / effectiveLimit + 1 : 1,
-              sort,
-              depth: join ? 1 : 0,
-              overrideAccess: true,
+            const filter = await payloadWhere(payload, collection, where, local, 'findMany')
+            const readPage = (page: number, limit: number) => local(req => payload.find({
+              req, collection, where: filter, page, limit, sort, depth: join ? 1 : 0, overrideAccess: true,
             }))
-
-            return result.docs
+            const start = offset ?? 0
+            const skip = start % effectiveLimit
+            if (start && (effectiveLimit === 0 || (skip && start < 2 * effectiveLimit))) {
+              return (await readPage(1, start + effectiveLimit)).docs.slice(start)
+            }
+            const page = effectiveLimit ? Math.floor(start / effectiveLimit) + 1 : 1
+            const first = await readPage(page, effectiveLimit)
+            if (!skip) return first.docs
+            // Read at most two pages even when an admin asks for a deep, unaligned offset.
+            const next = first.hasNextPage ? (await readPage(page + 1, effectiveLimit)).docs : []
+            return [...first.docs, ...next].slice(skip, skip + effectiveLimit)
           },
 
           update: async ({ model, where, update: data }) => {
@@ -878,11 +716,11 @@ export function payloadAdapter({
               return result as unknown as typeof data
             }
 
-            const payloadWhere = convertWhereToPayload(where)
+            const filter = await payloadWhere(payload, collection, where, local)
             const result = await bulk(req => payload.update({
               req,
               collection,
-              where: payloadWhere,
+              where: filter,
               data: data as Record<string, unknown>,
               depth: 0,
               overrideAccess: true,
@@ -901,12 +739,12 @@ export function payloadAdapter({
               debugLog('updateMany', { collection, model, where, data })
             }
 
-            const payloadWhere = convertWhereToPayload(where)
+            const filter = await payloadWhere(payload, collection, where, local)
 
             const result = await bulk(req => payload.update({
               req,
               collection,
-              where: payloadWhere,
+              where: filter,
               data: data as Record<string, unknown>,
               depth: 0,
               overrideAccess: true,
@@ -940,8 +778,8 @@ export function payloadAdapter({
               return
             }
 
-            const payloadWhere = convertWhereToPayload(where)
-            await bulk(req => payload.delete({ req, collection, where: payloadWhere, overrideAccess: true }))
+            const filter = await payloadWhere(payload, collection, where, local)
+            await bulk(req => payload.delete({ req, collection, where: filter, overrideAccess: true }))
           },
 
           deleteMany: async ({ model, where }) => {
@@ -956,12 +794,12 @@ export function payloadAdapter({
               return 0
             }
 
-            const payloadWhere = convertWhereToPayload(where)
+            const filter = await payloadWhere(payload, collection, where, local)
 
             const result = await bulk(req => payload.delete({
               req,
               collection,
-              where: payloadWhere,
+              where: filter,
               overrideAccess: true,
             }))
 
@@ -995,10 +833,11 @@ export function payloadAdapter({
               if (atomic !== undefined) return atomic as never
             }
 
+            const filter = await payloadWhere(payload, collection, where, local)
             const postgres = payload.db?.name === 'postgres'
             const singleID = extractSingleId(where)
             const consume = async (req?: LocalRequest) => {
-              const doc = await findOneDoc(model, where, req)
+              const doc = await findOneDoc(payload, collection, where, filter, req)
               if (!doc) return null
               const id = doc.id as string | number
               if (!req) {
@@ -1009,10 +848,10 @@ export function payloadAdapter({
               if (postgres && singleID === null) {
                 // The credential may have changed while waiting for the lock.
                 const result = await payload.find({
-                  req, collection, where: { and: [{ id: { equals: id } }, convertWhereToPayload(where)] },
+                  req, collection, where: { and: [{ id: { equals: id } }, filter] },
                   limit: 1, depth: 0, overrideAccess: true,
                 })
-                if (!result.docs[0] || !matchesAnchors(result.docs[0], getAnchorClauses(where))) return null
+                if (!result.docs[0]) return null
               }
               const deleted = await payload.delete({ req, collection, id, depth: 0, overrideAccess: true })
               return deleted && String(deleted.id) === String(id) ? deleted : null
@@ -1040,6 +879,7 @@ export function payloadAdapter({
               if (atomic !== undefined) return atomic as never
             }
 
+            const filter = await payloadWhere(payload, collection, where, local)
             const incrementFields = Object.entries(increment)
 
             // Compare-and-swap with bounded retry. The guard re-asserts both
@@ -1047,7 +887,7 @@ export function payloadAdapter({
             // so a racing writer's update matches no row; we then re-read and
             // retry instead of silently clobbering their write.
             for (let attempt = 0; attempt < INCREMENT_ONE_MAX_ATTEMPTS; attempt++) {
-              const doc = await local(req => findOneDoc(model, where, req))
+              const doc = await local(req => findOneDoc(payload, collection, where, filter, req))
               if (!doc) return null
 
               const current = doc as Record<string, unknown>
@@ -1060,7 +900,7 @@ export function payloadAdapter({
               const guard: PayloadWhere = {
                 and: [
                   { id: { equals: current.id } },
-                  convertWhereToPayload(where),
+                  filter,
                   // Lost-update guard: only write if the counters still hold
                   // the values this attempt computed from. A counter that has
                   // never been written is NULL rather than 0, and `equals: 0`
@@ -1107,12 +947,12 @@ export function payloadAdapter({
               debugLog('count', { collection, model, where })
             }
 
-            const payloadWhere = where ? convertWhereToPayload(where) : {}
+            const filter = await payloadWhere(payload, collection, where, local, 'count')
 
             const result = await local(req => payload.count({
               req,
               collection,
-              where: payloadWhere,
+              where: filter,
               overrideAccess: true,
             }))
 
@@ -1121,6 +961,14 @@ export function payloadAdapter({
         } as CustomAdapter
       },
     })(options)
+
+    function createAdapter(scope?: PayloadTransaction): DBAdapter {
+      const instance = factory(scope)
+      for (const [method, run] of Object.entries(instance)) {
+        if (typeof run === 'function') Object.assign(instance, { [method]: withPayloadErrors(run) })
+      }
+      return instance
+    }
 
     const adapter = createAdapter()
     if (adapter.options && factoryConfig.transaction !== false) {

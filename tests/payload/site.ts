@@ -69,6 +69,7 @@ export class Browser {
       method,
       headers: {
         origin: ORIGIN,
+        host: new URL(ORIGIN).host,
         ...(this.cookies.size > 0 ? { cookie: this.cookie } : {}),
         ...(body ? { 'content-type': 'application/json' } : form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
         ...headers,
@@ -81,8 +82,8 @@ export class Browser {
       else this.cookies.set(name, value)
     }
     const text = await response.text()
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return { status: response.status, headers: response.headers, json: (text ? JSON.parse(text) : null) as any }
+    const json = text && response.headers.get('content-type')?.includes('application/json') ? JSON.parse(text) : null
+    return { status: response.status, headers: response.headers, json }
   }
 
   async signUp(name: string) {
@@ -116,6 +117,10 @@ export const quickStartAccess: CollectionConfig['access'] = {
 }
 
 type SiteOptions = {
+  authBasePath?: string
+  disabledPaths?: BetterAuthOptions['disabledPaths']
+  usersSlug?: string
+  userModelName?: string
   usersAccess?: CollectionConfig['access']
   usersHooks?: CollectionConfig['hooks']
   collections?: Parameters<typeof betterAuthCollections>[0]
@@ -127,6 +132,9 @@ type SiteOptions = {
   additionalFields?: NonNullable<NonNullable<BetterAuthOptions['user']>['additionalFields']>
   apiKeyConfigs?: Parameters<typeof apiKey>[0]
   cookies?: NonNullable<BetterAuthOptions['advanced']>['cookies']
+  disableOriginCheck?: NonNullable<BetterAuthOptions['advanced']>['disableOriginCheck']
+  inferBaseURL?: boolean
+  trustedOrigins?: BetterAuthOptions['trustedOrigins']
   session?: BetterAuthOptions['session']
   secondaryStorage?: BetterAuthOptions['secondaryStorage']
   usersFields?: CollectionConfig['fields']
@@ -134,11 +142,14 @@ type SiteOptions = {
 }
 
 export async function startSite(idType: IDType, {
-  usersAccess = quickStartAccess, usersHooks, collections, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
-  transactions, cookies, session, secondaryStorage, usersFields = [], twoFactorOptions,
+  usersAccess = quickStartAccess, usersHooks, collections, usersSlug, userModelName, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
+  authBasePath, disabledPaths, transactions, cookies, session, secondaryStorage, usersFields = [], twoFactorOptions, trustedOrigins = [ORIGIN], disableOriginCheck, inferBaseURL,
 }: SiteOptions = {}) {
   const betterAuthOptions = {
+    basePath: authBasePath && `/api${authBasePath}`,
+    disabledPaths,
     user: {
+      modelName: userModelName,
       additionalFields: { role: { type: 'string', defaultValue: 'user', input: false }, ...additionalFields },
       deleteUser: { enabled: true },
     },
@@ -155,17 +166,18 @@ export async function startSite(idType: IDType, {
     ],
   } satisfies BetterAuthOptions
 
+  const userSlug = usersSlug ?? (collections?.usePlural === false ? 'user' : 'users')
   const key = randomUUID()
   const config = await buildConfig({
     secret: 'payload-secret-for-the-integration-tests',
     telemetry: false,
     logger: { options: { level: 'error' } },
-    admin: { user: 'users', importMap: { autoGenerate: false } },
+    admin: { user: userSlug, importMap: { autoGenerate: false } },
     typescript: { autoGenerate: false },
     db: await database(idType, transactions),
     collections: [
       {
-        slug: 'users',
+        slug: userSlug,
         auth: { disableLocalStrategy: true, strategies: [betterAuthStrategy({ idType: idType === 'uuid' ? 'text' : 'number' })] },
         access: usersAccess,
         hooks: usersHooks,
@@ -190,20 +202,21 @@ export async function startSite(idType: IDType, {
       },
       {
         slug: 'articles',
-        fields: [{ name: 'author', type: 'relationship', relationTo: 'users', required: true }],
+        fields: [{ name: 'author', type: 'relationship', relationTo: userSlug, required: true }],
       },
     ],
     plugins: [
       betterAuthCollections({ betterAuthOptions, skipCollections: ['user'], ...collections }),
       createBetterAuthPlugin({
+        authBasePath,
         admin: { betterAuthOptions },
         createAuth: (payload) => betterAuth({
           ...betterAuthOptions,
           database: payloadAdapter({ payloadClient: payload }),
-          advanced: { cookies, database: { generateId: idType } },
-          baseURL: ORIGIN,
+          advanced: { cookies, disableOriginCheck, database: { generateId: idType } },
+          baseURL: inferBaseURL ? undefined : ORIGIN,
           secret: 'better-auth-secret-for-the-integration-tests',
-          trustedOrigins: [ORIGIN],
+          trustedOrigins,
         }),
       }),
       ...latePlugins,

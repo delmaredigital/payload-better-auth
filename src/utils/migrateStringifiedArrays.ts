@@ -30,7 +30,7 @@
 import { getAuthTables } from 'better-auth/db'
 import type { BetterAuthOptions } from 'better-auth'
 import type { BasePayload, CollectionSlug } from 'payload'
-import { pluralize } from '../adapter/collections.js'
+import { pluralize, usesPlural } from './collectionSlug.js'
 import { detectDbType } from '../adapter/index.js'
 
 /** How the stored shape was determined for a field. */
@@ -67,7 +67,7 @@ export type MigrateStringifiedArraysOptions = {
   payload: BasePayload
   /** The same options you pass to `betterAuth()`, so plugin tables are included. */
   betterAuthOptions: BetterAuthOptions
-  /** Must match the adapter's setting. Default `true`, as the adapter uses. */
+  /** Overrides the naming convention set by betterAuthCollections(). */
   usePlural?: boolean
   /** Report what would change without writing. Default `false`. */
   dryRun?: boolean
@@ -234,7 +234,7 @@ async function* censusPostgres(
 export async function migrateStringifiedArrays({
   payload,
   betterAuthOptions,
-  usePlural = true,
+  usePlural = usesPlural(payload.config),
   dryRun = false,
   batchSize = 100,
   onProgress,

@@ -74,3 +74,17 @@ describe('augmentCollectionWithMissingFields (M9: non-PK references stay plain f
     expect(byName.clientId.type).not.toBe('relationship')
   })
 })
+
+it('omits the Better Auth default when a field becomes a Payload relationship', () => {
+  const makeLabel = () => 'ticket'
+  const collection = augmentCollectionWithMissingFields({ slug: 'tickets', fields: [] }, {
+    modelName: 'ticket', fields: {
+      label: { type: 'string', defaultValue: makeLabel },
+      ownerId: { type: 'string', references: { model: 'user', field: 'id' }, defaultValue: 'unassigned' },
+    },
+  }, true, 'ticket')
+  const owner = collection.fields.find(field => 'name' in field && field.name === 'owner')
+  expect(owner).toMatchObject({ type: 'relationship', relationTo: 'users' })
+  expect(owner).not.toHaveProperty('defaultValue')
+  expect(collection.fields).toContainEqual(expect.objectContaining({ name: 'label', defaultValue: makeLabel }))
+})

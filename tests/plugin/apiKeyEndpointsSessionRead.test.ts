@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { betterAuth } from 'better-auth'
 import type { Config, Endpoint, PayloadRequest } from 'payload'
 import { createBetterAuthPlugin } from '../../src/plugin/index.js'
 
@@ -33,6 +34,7 @@ async function setup(getSession: ReturnType<typeof vi.fn>) {
   const handler = vi.fn(async () => new Response('{"ok":true}', { status: 200 }))
   const auth = {
     options: { baseURL: 'https://example.com' },
+    $context: betterAuth({ baseURL: 'https://example.com' }).$context,
     api: { getSession, createApiKey },
     handler,
   }
@@ -62,7 +64,7 @@ function request(
     method,
     pathname,
     url: `https://example.com${pathname}`,
-    headers: new Headers({ cookie: 'better-auth.session_token=abc', host: 'example.com' }),
+    headers: new Headers({ origin: 'https://example.com', cookie: 'better-auth.session_token=abc', host: 'example.com' }),
     payload,
     data,
   } as unknown as PayloadRequest

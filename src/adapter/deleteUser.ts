@@ -21,7 +21,6 @@ import { getTableConfig as sqliteTable, SQLiteTable } from 'drizzle-orm/sqlite-c
 import type {
   BaseDatabaseAdapter, BasePayload, CollectionBeforeDeleteHook, CollectionSlug, Config, PayloadRequest, Where,
 } from 'payload'
-import { APIError as BetterAuthError } from 'better-auth/api'
 import type { getAuthTables } from 'better-auth/db'
 import type { PayloadWithAuth } from '../types/betterAuth.js'
 import { ownerOfKey, type OwnedKey } from '../utils/keyOwner.js'
@@ -141,6 +140,7 @@ type Statement = Promise<unknown>
 type SQLAdapter = {
   tables?: Record<string, Table>
   tableNameMap?: Map<string, string>
+  localesSuffix?: string
   drizzle: Connection & {
     batch?: (statements: Statement[]) => Promise<unknown>
     transaction: <T>(work: (connection: Connection) => Promise<T>) => Promise<T>
@@ -149,11 +149,12 @@ type SQLAdapter = {
 }
 const asSQL = (db: BaseDatabaseAdapter) => db as unknown as SQLAdapter
 
-function tableOf(payload: BasePayload, slug: string): Table | undefined {
-  const { tableNameMap, tables } = asSQL(payload.db)
+export function tableOf(payload: BasePayload, slug: string, localized = false): Table | undefined {
+  const { tableNameMap, tables, localesSuffix } = asSQL(payload.db)
   const name = payloadTableName(slug)
   const dbName = payload.collections[slug as CollectionSlug]?.config.dbName
-  return tables?.[tableNameMap?.get(name) ?? (typeof dbName === 'string' ? dbName : name)]
+  const table = tableNameMap?.get(name) ?? (typeof dbName === 'string' ? dbName : name)
+  return tables?.[localized ? table + localesSuffix : table]
 }
 
 /**
@@ -332,7 +333,8 @@ async function applyWithPayload(req: PayloadRequest, change: Change): Promise<vo
   const where = matching(change)
   const { errors } = await payload.delete({ collection, where, overrideAccess: true, depth: 0, req })
   if (errors.length > 0) {
-    throw refusal(`[payload-better-auth] The user was not deleted: could not delete their ${change.collection}: ${errors[0].message}`)
+    const detail = errors[0].isPublic ? `: ${errors[0].message}` : ''
+    throw refusal(`[payload-better-auth] The user was not deleted: could not delete their ${change.collection}${detail}`)
   }
 }
 
@@ -391,15 +393,7 @@ export function leaveRecordsToUser(payload: BasePayload, auth: unknown): void {
   void context?.then(({ internalAdapter }) => {
     const deleteUser = internalAdapter?.deleteUser
     if (!deleteUser) return
-    internalAdapter.deleteUser = async (...args) => {
-      try {
-        return await deleting.run(true, () => deleteUser(...args))
-      } catch (error) {
-        // Better Auth doesn't know Payload's errors, and would answer without the reason.
-        if (!(error instanceof APIError) || !error.isPublic) throw error
-        throw new BetterAuthError(error.status as 409, { message: error.message })
-      }
-    }
+    internalAdapter.deleteUser = (...args) => deleting.run(true, () => deleteUser(...args))
   }, () => {})
 }
 
