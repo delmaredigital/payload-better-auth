@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- Creating an API key from the admin panel now runs Better Auth’s origin check. Previously, a page on an untrusted origin could make a signed-in administrator’s browser create a key. With the default `SameSite=Lax` cookies, that page had to be on the same site, such as another subdomain. The page could not read the key. When `/api-key/create` is listed in Better Auth’s `disabledPaths`, a key creation request from the admin panel now receives a 404.
+
+### Fixed
+
+- A Payload hook that refused sign-up could give the caller an empty success response. Better Auth now returns the hook’s 4xx status and shows the message only when the hook marked it public. A missing collection or other internal Payload error now fails without exposing database details.
+- Setting `usePlural: false` on `betterAuthCollections()` now works throughout sign-up, sessions, API keys, organization membership and user deletion. To keep a collection named `users` in singular mode, set Better Auth’s `user.modelName` to `users`. Relationships use the configured collection name when you rename a user or plugin model.
+- Prefix and suffix filters could count, change or delete rows that only contained the search text. Prefix and suffix matching now distinguishes capitals by default, as in Better Auth’s other adapters, and treats spaces, `%` and `_` literally. Admin user search still ignores capitals, and its total agrees with its results on large tables. Single-record lookups and writes using `contains` match case by default, so a search for `john` can list `John` while a deletion using the same filter leaves `John` in place. An unsupported operator reports an error.
+- A function used as a field default now runs for each new Payload document. Previously every document received the value calculated at startup. The built-in plugin schemas covered by the snapshots need no migration. If you added your own function default, run `payload migrate:create` and review any removal of a fixed column default. Existing values stay in place.
+
 ## [0.41.1] - 2026-12-29
 
 ### Fixed

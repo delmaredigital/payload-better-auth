@@ -44,7 +44,7 @@ export function createMockPayload(options: MockPayloadOptions = {}): BasePayload
     return storage[slug]
   }
 
-  return {
+  const payload = {
     create: vi.fn(async ({ collection, data }) => {
       if (throwOn.create) throw throwOn.create
 
@@ -163,6 +163,8 @@ export function createMockPayload(options: MockPayloadOptions = {}): BasePayload
       return { totalDocs: count }
     }),
   } as unknown as BasePayload
+  Object.assign(payload, { db: { find: payload.find } })
+  return payload
 }
 
 /**

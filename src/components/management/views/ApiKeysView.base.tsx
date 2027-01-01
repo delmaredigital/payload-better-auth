@@ -2,6 +2,7 @@ import type { AdminViewProps } from 'payload'
 import type { AdminTemplate } from './adminTemplate.js'
 import { ApiKeysManagementClient, type OrganizationOption } from '../ApiKeysManagementClient.js'
 import { getApiKeyPermissionsConfig } from '../../../plugin/index.js'
+import { collectionSlug } from '../../../utils/collectionSlug.js'
 import { generateCollectionPermissions } from '../../../utils/generatePermissions.js'
 import { renderSecurityView, type Redirect } from './securityView.js'
 
@@ -18,13 +19,15 @@ async function getUserOrganizations(
   try {
     // Check if members and organizations collections exist
     const collectionSlugs = payload.config.collections.map((c) => c.slug)
-    if (!collectionSlugs.includes('members') || !collectionSlugs.includes('organizations')) {
+    const members = collectionSlug(payload.config, 'member')
+    const organizations = collectionSlug(payload.config, 'organization')
+    if (!collectionSlugs.includes(members) || !collectionSlugs.includes(organizations)) {
       return []
     }
 
     // Find all memberships for this user
     const memberships = await payload.find({
-      collection: 'members',
+      collection: members,
       where: { user: { equals: userId } },
       limit: 100,
       depth: 0,
@@ -36,7 +39,7 @@ async function getUserOrganizations(
     // Fetch organization details
     const orgIds = memberships.docs.map((m) => (m as Record<string, unknown>).organization)
     const orgs = await payload.find({
-      collection: 'organizations',
+      collection: organizations,
       where: { id: { in: orgIds } },
       limit: 100,
       depth: 0,

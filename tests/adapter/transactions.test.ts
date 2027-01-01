@@ -6,6 +6,7 @@ import { createMockPayload } from './mocks.js'
 function setup(transaction?: boolean) {
   const payload = createMockPayload()
   const db = {
+    find: payload.db.find,
     beginTransaction: vi.fn<() => Promise<string | null>>().mockResolvedValue('tx-1'),
     commitTransaction: vi.fn().mockResolvedValue(undefined),
     rollbackTransaction: vi.fn().mockResolvedValue(undefined),
@@ -273,4 +274,13 @@ describe('Payload transactions', () => {
     expect(db.commitTransaction).not.toHaveBeenCalled()
     expect(db.rollbackTransaction).not.toHaveBeenCalled()
   })
+})
+
+it('normalizes a Payload commit error after rolling back, retaining its cause', async () => {
+  const { APIError } = await import('payload')
+  const { adapter, db } = setup()
+  const error = new APIError('database detail', 503)
+  db.commitTransaction.mockRejectedValueOnce(error)
+  await expect(adapter.transaction(async () => 1)).rejects.toMatchObject({ name: 'Error', cause: error })
+  expect(db.rollbackTransaction).toHaveBeenCalledExactlyOnceWith('tx-1')
 })

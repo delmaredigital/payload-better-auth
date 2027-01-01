@@ -21,6 +21,7 @@ import { getAuthTables } from 'better-auth/db'
 import type { FirstUserAdminOptions } from '../utils/firstUserAdmin.js'
 import { isAdmin, isAdminField, hasAnyRole, DEFAULT_ROLE_FIELD } from '../utils/access.js'
 import { isSessionUser } from '../utils/credential.js'
+import { pluralize } from '../utils/collectionSlug.js'
 import { AUTH_MODELS, markWithModel } from '../utils/generatePermissions.js'
 import { checkBeforeDelete, deleteRecordsWithUsers, userRecords, type DeleteUserOptions } from './deleteUser.js'
 import { postgresTransaction } from './transaction.js'
@@ -56,7 +57,6 @@ export type BetterAuthCollectionsOptions = {
 
   /**
    * Whether to pluralize collection slugs (add 's' suffix).
-   * Should match your adapter's usePlural setting.
    * Default: true (matches Payload conventions)
    */
   usePlural?: boolean
@@ -512,16 +512,7 @@ function getSaveToJWT(
   return undefined
 }
 
-/**
- * Simple pluralization (add 's' suffix).
- *
- * Exported for `migrateStringifiedArrays`, which has to resolve the same slugs
- * this generator produces. Not part of the public API.
- */
-export function pluralize(name: string): string {
-  if (name.endsWith('s')) return name
-  return `${name}s`
-}
+export { pluralize }
 
 function mapFieldType(
   type: string,
@@ -555,14 +546,6 @@ function mapFieldType(
   }
 }
 
-function extractRelationTarget(
-  fieldName: string,
-  usePlural: boolean
-): string {
-  const base = fieldName.replace(/(_id|Id)$/, '')
-  return usePlural ? pluralize(base) : base
-}
-
 /** What people see in the admin panel for Better Auth's own tables. Others keep the names Payload makes of their slug. */
 const ADMIN_TEXT: Record<string, { labels?: { singular: string; plural: string }; description?: string; columns: string[] }> = {
   session: { description: 'Where people are signed in. Deleting one signs that device out.', columns: ['user', 'userAgent', 'ipAddress', 'expiresAt'] },
@@ -583,18 +566,16 @@ function adminText(modelKey: string, fields: Field[]) {
   return { labels, admin: { ...(description && { description }), ...(known && { defaultColumns: known }) } }
 }
 
-function generateCollection(
+function collectionFields(
   modelKey: string,
   table: ReturnType<typeof getAuthTables>[string],
   usePlural: boolean,
-  adminGroup: string,
-  customAccess?: BetterAuthCollectionsOptions['access'],
-  configureSaveToJWT = true,
-  roleField: string = DEFAULT_ROLE_FIELD
-): CollectionConfig {
-  // Use modelName from schema if set, otherwise apply pluralization to modelKey
-  const baseName = table.modelName ?? modelKey
-  const slug = usePlural ? pluralize(baseName) : baseName
+  configureSaveToJWT: boolean,
+  roleField: string,
+  collectionSlugs: Record<string, string>,
+  existingFields?: Set<string>,
+  adminRoles: string[] = ['admin'],
+): Field[] {
   const fields: Field[] = []
 
   for (const [fieldKey, fieldDef] of Object.entries(table.fields)) {
@@ -609,24 +590,20 @@ function generateCollection(
     // cause FK constraint violations for non-PK references.
     const hasReferences = fieldDef.references !== undefined &&
       (!fieldDef.references.field || fieldDef.references.field === 'id')
+    const name = hasReferences ? fieldName.replace(/(_id|Id)$/, '') : fieldName
+    if (existingFields?.has(name)) continue
     const fieldType = mapFieldType(fieldDef.type as string, fieldKey, hasReferences)
 
     if (fieldType === 'relationship') {
-      // Use schema reference if available, otherwise infer from field name
-      let relationTo: string
-      if (fieldDef.references?.model) {
-        relationTo = usePlural ? pluralize(fieldDef.references.model) : fieldDef.references.model
-      } else {
-        relationTo = extractRelationTarget(fieldKey, usePlural)
-      }
-
-      const relFieldName = fieldName.replace(/(_id|Id)$/, '')
-      const saveToJWT = configureSaveToJWT ? getSaveToJWT(modelKey, relFieldName, roleField) : undefined
+      const target = fieldDef.references?.model ?? fieldKey.replace(/(_id|Id)$/, '')
+      const relationTo = collectionSlugs[target] ?? (usePlural ? pluralize(target) : target)
+      const saveToJWT = configureSaveToJWT ? getSaveToJWT(modelKey, name, roleField) : undefined
 
       fields.push({
-        name: relFieldName,
+        name,
         type: 'relationship',
         relationTo,
+        ...(fieldDef.defaultValue != null && { defaultValue: fieldDef.defaultValue }),
         required: fieldDef.required ?? false,
         index: true,
         ...(saveToJWT !== undefined && { saveToJWT }),
@@ -634,9 +611,9 @@ function generateCollection(
       continue
     }
 
-    const saveToJWT = configureSaveToJWT ? getSaveToJWT(modelKey, fieldName, roleField) : undefined
+    const saveToJWT = configureSaveToJWT ? getSaveToJWT(modelKey, name, roleField) : undefined
     const field: Record<string, unknown> = {
-      name: fieldName,
+      name,
       type: fieldType,
       ...(saveToJWT !== undefined && { saveToJWT }),
     }
@@ -647,22 +624,32 @@ function generateCollection(
       field.index = true
     }
 
-    if (fieldDef.defaultValue !== undefined) {
-      let defaultValue: unknown = fieldDef.defaultValue
-      if (typeof defaultValue === 'function') {
-        try {
-          defaultValue = (defaultValue as () => unknown)()
-        } catch {
-          defaultValue = undefined
-        }
-      }
-      if (defaultValue !== undefined && defaultValue !== null) {
-        field.defaultValue = defaultValue
+    if (fieldDef.defaultValue != null) field.defaultValue = fieldDef.defaultValue
+    if (existingFields) {
+      if (fieldKey === TWO_FACTOR_FLAG) field.admin = { readOnly: true }
+      if (modelKey === 'user' && fieldDef.input === false) {
+        field.access = { update: fieldKey === TWO_FACTOR_FLAG ? onlyBetterAuth : notOnOwnRecord(name, adminRoles) }
       }
     }
 
     fields.push(field as Field)
   }
+
+  return fields
+}
+
+function generateCollection(
+  modelKey: string,
+  table: ReturnType<typeof getAuthTables>[string],
+  usePlural: boolean,
+  adminGroup: string,
+  customAccess: BetterAuthCollectionsOptions['access'],
+  configureSaveToJWT: boolean,
+  roleField: string,
+  collectionSlugs: Record<string, string>,
+): CollectionConfig {
+  const slug = collectionSlugs[modelKey]
+  const fields = collectionFields(modelKey, table, usePlural, configureSaveToJWT, roleField, collectionSlugs)
 
   const titleField = ['name', 'email', 'title', 'identifier'].find((f) =>
     fields.some((field) => 'name' in field && field.name === f)
@@ -931,94 +918,12 @@ export function augmentCollectionWithMissingFields(
   configureSaveToJWT = true,
   secretFields?: string[],
   roleField: string = DEFAULT_ROLE_FIELD,
-  adminRoles: string[] = ['admin']
+  adminRoles: string[] = ['admin'],
+  collectionSlugs: Record<string, string> = {},
 ): CollectionConfig {
-  const existingFieldNames = getExistingFieldNames(collection.fields)
-  const missingFields: Field[] = []
-
-  for (const [fieldKey, fieldDef] of Object.entries(table.fields)) {
-    // Skip standard fields that Payload handles
-    if (['id', 'createdAt', 'updatedAt'].includes(fieldKey)) {
-      continue
-    }
-
-    const fieldName = fieldDef.fieldName ?? fieldKey
-    // Only treat references to a primary key ('id') as relationships. Non-PK
-    // references (e.g. oauthRefreshToken.clientId → oauthClient.clientId) stay
-    // plain fields keeping their original name — matching generateCollection()
-    // and what the adapter writes (it does not rename non-PK references).
-    const hasReferences = fieldDef.references !== undefined &&
-      (!fieldDef.references.field || fieldDef.references.field === 'id')
-
-    // For reference fields, check the name without Id suffix
-    const payloadFieldName = hasReferences
-      ? fieldName.replace(/(_id|Id)$/, '')
-      : fieldName
-
-    // Skip if field already exists
-    if (existingFieldNames.has(payloadFieldName)) {
-      continue
-    }
-
-    // Generate the missing field
-    const fieldType = mapFieldType(fieldDef.type as string, fieldKey, hasReferences)
-
-    if (fieldType === 'relationship') {
-      let relationTo: string
-      if (fieldDef.references?.model) {
-        relationTo = usePlural ? pluralize(fieldDef.references.model) : fieldDef.references.model
-      } else {
-        relationTo = extractRelationTarget(fieldKey, usePlural)
-      }
-
-      const saveToJWT = configureSaveToJWT ? getSaveToJWT(modelKey, payloadFieldName, roleField) : undefined
-
-      missingFields.push({
-        name: payloadFieldName,
-        type: 'relationship',
-        relationTo,
-        required: fieldDef.required ?? false,
-        index: true,
-        ...(saveToJWT !== undefined && { saveToJWT }),
-      } as Field)
-    } else {
-      const saveToJWT = configureSaveToJWT ? getSaveToJWT(modelKey, payloadFieldName, roleField) : undefined
-      // Fields managed exclusively by Better Auth should be read-only in the admin UI
-      const isReadOnly = fieldKey === TWO_FACTOR_FLAG
-
-      const field: Record<string, unknown> = {
-        name: payloadFieldName,
-        type: fieldType,
-        ...(isReadOnly && { admin: { readOnly: true } }),
-        ...(modelKey === 'user' && fieldDef.input === false && {
-          access: { update: fieldKey === TWO_FACTOR_FLAG ? onlyBetterAuth : notOnOwnRecord(payloadFieldName, adminRoles) },
-        }),
-        ...(saveToJWT !== undefined && { saveToJWT }),
-      }
-
-      if (fieldDef.required) field.required = true
-      if (fieldDef.unique) {
-        field.unique = true
-        field.index = true
-      }
-
-      if (fieldDef.defaultValue !== undefined) {
-        let defaultValue: unknown = fieldDef.defaultValue
-        if (typeof defaultValue === 'function') {
-          try {
-            defaultValue = (defaultValue as () => unknown)()
-          } catch {
-            defaultValue = undefined
-          }
-        }
-        if (defaultValue !== undefined && defaultValue !== null) {
-          field.defaultValue = defaultValue
-        }
-      }
-
-      missingFields.push(field as Field)
-    }
-  }
+  const missingFields = collectionFields(
+    modelKey, table, usePlural, configureSaveToJWT, roleField, collectionSlugs, getExistingFieldNames(collection.fields), adminRoles,
+  )
 
   // The role field already existing on the consumer's collection means the
   // loop above skipped it; give it the same saveToJWT the generated field gets.
@@ -1136,18 +1041,19 @@ export function betterAuthCollections(
     const generatedCollections: CollectionConfig[] = []
     const augmentedCollections: CollectionConfig[] = []
 
-    // Calculate users collection slug for firstUserAdmin hook
-    const userTable = tables['user']
-    const usersSlug = usePlural
-      ? pluralize(userTable?.modelName ?? 'user')
-      : (userTable?.modelName ?? 'user')
-
-    const slugOf = (modelName: string) => (usePlural ? pluralize(modelName) : modelName)
+    const slugOf = (modelName: string) => usePlural ? pluralize(modelName) : modelName
+    const collectionSlugs = Object.fromEntries(Object.entries(tables).map(([key, table]) => [key, slugOf(table.modelName ?? key)]))
+    const usersSlug = collectionSlugs.user
+    if (!usePlural && usersSlug === 'user' && skipCollections.includes('user') &&
+        !existingCollections.has('user') && existingCollections.has('users')) {
+      throw new Error("[betterAuthCollections] To keep your 'users' collection with usePlural: false, " +
+        "set user.modelName to 'users' in the Better Auth options passed to betterAuthCollections() and betterAuth().")
+    }
     const deleteOptions: DeleteUserOptions = {
       records: userRecords(tables, slugOf),
       apiKeys: tables.apikey && {
-        collection: slugOf(tables.apikey.modelName ?? 'apikey'),
-        organizations: tables.organization && slugOf(tables.organization.modelName ?? 'organization'),
+        collection: collectionSlugs.apikey,
+        organizations: collectionSlugs.organization,
         organizationConfigs: organizationApiKeyConfigs,
       },
     }
@@ -1170,8 +1076,7 @@ export function betterAuthCollections(
 
     for (const [modelKey, table] of Object.entries(tables)) {
       // Calculate slug
-      const baseName = table.modelName ?? modelKey
-      const slug = usePlural ? pluralize(baseName) : baseName
+      const slug = collectionSlugs[modelKey]
 
       // Check if this collection already exists
       const existingCollection = existingCollections.get(slug)
@@ -1186,7 +1091,8 @@ export function betterAuthCollections(
           configureSaveToJWT,
           secretFieldsByModel?.[modelKey],
           roleField,
-          ['admin', firstUserAdminOptions?.adminRole ?? 'admin']
+          ['admin', firstUserAdminOptions?.adminRole ?? 'admin'],
+          collectionSlugs,
         )
 
         // Inject first-user-admin hook for user collection
@@ -1217,7 +1123,8 @@ export function betterAuthCollections(
         adminGroup,
         access,
         configureSaveToJWT,
-        roleField
+        roleField,
+        collectionSlugs,
       )
 
       // Lock secret fields before customizeCollection, so the callback stays
@@ -1253,7 +1160,7 @@ export function betterAuthCollections(
       ...incomingConfig,
       ...(incomingConfig.db && { db: deleteRecordsWithUsers(incomingConfig.db, usersSlug, deleteOptions) }),
       collections: [...finalCollections, ...generatedCollections].map((collection) => {
-        const model = AUTH_MODELS.find((key) => tables[key] && slugOf(tables[key].modelName ?? key) === collection.slug)
+        const model = AUTH_MODELS.find((key) => collectionSlugs[key] === collection.slug)
         return model ? markWithModel(collection, model) : collection
       }),
       // Publish the role field so the main plugin, the login view and the access
@@ -1263,6 +1170,8 @@ export function betterAuthCollections(
         betterAuth: {
           ...(incomingConfig.custom?.betterAuth as Record<string, unknown> | undefined),
           roleField,
+          usePlural,
+          collectionSlugs,
         },
       },
     }

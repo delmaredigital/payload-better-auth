@@ -164,8 +164,8 @@ describe('betterAuthCollections roleField', () => {
       collections: [usersCollection],
       custom: { betterAuth: { authBasePath: '/auth' }, other: 1 },
     } as unknown as Config)
-    expect(config.custom).toEqual({
-      betterAuth: { authBasePath: '/auth', roleField: 'roles' },
+    expect(config.custom).toMatchObject({
+      betterAuth: { authBasePath: '/auth', roleField: 'roles', usePlural: true },
       other: 1,
     })
   })

@@ -224,7 +224,7 @@ describe('Postgres selection through the Better Auth adapter factory', () => {
     })
     Object.assign(payload, {
       db: {
-        ...f.payload.db, tableNameMap: new Map([['sessions', 'custom_auth_counters']]),
+        ...f.payload.db, find: payload.db.find, tableNameMap: new Map([['sessions', 'custom_auth_counters']]),
         beginTransaction: async () => 'local-tx', sessions: { 'local-tx': { db: transaction } },
         commitTransaction: vi.fn(), rollbackTransaction: vi.fn(),
       },
@@ -445,6 +445,12 @@ describe('Postgres selection through the Better Auth adapter factory', () => {
     expect(f.payload.update).not.toHaveBeenCalled()
     expect(f.payload.delete).not.toHaveBeenCalled()
   })
+  it('names an unknown operator even when atomic SQL is required', async () => {
+    const f = adapterFixture([], { atomicWrites: 'always' })
+    await expect(f.adapter.consumeOne({ model: 'session', where: [{ field: 'id', operator: 'typo' as never, value: id }] })).rejects.toThrow('typo')
+    expect(f.statements).toEqual([])
+  })
+
   it.each(['incrementOne', 'consumeOne'] as const)('%s sends unsupported predicates to the Local API', async (method) => {
     const f = adapterFixture()
     const result = await f.adapter[method]({ model: 'session', where: [{ field: 'label', operator: 'contains', value: 'safe' }], increment: { count: 1 } })

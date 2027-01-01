@@ -7,6 +7,7 @@
  * user as the database has them now: a session cookie can hold an older copy.
  */
 import type { BasePayload, CollectionSlug } from 'payload'
+import { collectionSlug } from './collectionSlug.js'
 import { getAuthTables } from 'better-auth/db'
 
 type Options = Parameters<typeof getAuthTables>[0]
@@ -51,7 +52,7 @@ export const peopleBehind = (session: { user?: { id?: unknown } | null; session?
 export function usersSlug(payload: BasePayload): CollectionSlug {
   const { collections = [], admin } = payload.config ?? {}
   const users = collections.find(({ auth }) => auth?.strategies?.some(({ name }) => name === 'better-auth'))
-  return (users?.slug ?? admin?.user ?? 'users') as CollectionSlug
+  return (users?.slug ?? admin?.user ?? collectionSlug(payload.config, 'user')) as CollectionSlug
 }
 
 type SessionReader = {
