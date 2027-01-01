@@ -603,7 +603,6 @@ function collectionFields(
         name,
         type: 'relationship',
         relationTo,
-        ...(fieldDef.defaultValue != null && { defaultValue: fieldDef.defaultValue }),
         required: fieldDef.required ?? false,
         index: true,
         ...(saveToJWT !== undefined && { saveToJWT }),

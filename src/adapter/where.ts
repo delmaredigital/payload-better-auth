@@ -48,7 +48,10 @@ function textMatch({ operator, value, mode }: Clause): ((text: string) => boolea
 /** Use database expressions inside Payload's IN predicate so sorting, hooks and bulk operations keep the same filter. */
 function substringWhere(payload: BasePayload, collection: CollectionSlug, { field, operator, value, mode }: Clause): Where | undefined {
   if (!substrings.has(operator) || mode === 'insensitive' || typeof value !== 'string' || value.includes('\0')) return
-  const stored = payload.collections?.[collection]?.config?.flattenedFields?.find(f => f.name === field)
+  const collectionConfig = payload.collections?.[collection]?.config
+  // Operation hooks may clone the filter. Drizzle expressions cannot be cloned.
+  if (collectionConfig?.hooks?.beforeOperation?.length || collectionConfig?.hooks?.afterOperation?.length) return
+  const stored = collectionConfig?.flattenedFields?.find(f => f.name === field)
   if (!stored || !['text', 'email', 'textarea'].includes(stored.type) ||
       ('hasMany' in stored && stored.hasMany) || ('virtual' in stored && stored.virtual)) return
 
@@ -90,7 +93,6 @@ async function literalWhere(
   req?: { transactionID: string | number },
 ): Promise<Where> {
   const { field, value, operator, mode } = clause
-  const negative = operator === 'ne' || operator === 'not_in'
   const include = new Set<string>()
   // A simple, case-sensitive substring can only narrow the candidates. Wildcards,
   // tokenized phrases and case folding vary across Payload databases.
@@ -121,7 +123,7 @@ async function literalWhere(
   }
   const alternatives: Where[] = []
   if (include.size) alternatives.push({ [field]: { in: [...include] } })
-  if (negative) alternatives.push({ [field]: { exists: false } })
+  if (operator === 'ne') alternatives.push({ [field]: { exists: false } })
   if (alternatives.length > 1) return { or: alternatives }
   return alternatives[0] ?? { id: { exists: false } }
 }
@@ -150,6 +152,8 @@ export async function payloadWhere(
     if (clause.connector === 'OR') any.push(condition)
     else all.push(condition)
   }
-  // Keep the same AND/OR groups as the atomic Postgres path.
-  return { ...(all.length && { and: all }), ...(any.length && { or: any }) }
+  if (!all.length) return { or: any }
+  // Payload 3 reads only the last of sibling AND and OR keys.
+  if (any.length) all.push({ or: any })
+  return { and: all }
 }

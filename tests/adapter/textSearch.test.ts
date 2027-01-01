@@ -90,3 +90,29 @@ it('matches the default locale for sensitive and insensitive searches', async ()
     expect.soft(await adapter.count({ model: 'user', where: [{ field: 'name', operator: 'contains', mode, value }] })).toBe(count)
   }
 })
+
+it.each(['beforeOperation', 'afterOperation'] as const)('keeps a prefix filter intact when %s copies it', async hook => {
+  site = await startSite('serial', { usersHooks: {
+    [hook]: [({ args }: { args: { where?: unknown } }) => {
+      if (args.where) args.where = structuredClone(args.where)
+    }],
+  } })
+  await seed(2, "case n when 1 then 'north' else 'up north' end")
+  const { adapter } = await site.payload.betterAuth.$context
+  const where = [{ field: 'name', operator: 'starts_with' as const, value: 'north' }]
+  expect(await adapter.findMany({ model: 'user', where })).toEqual([expect.objectContaining({ name: 'north' })])
+  expect(await adapter.deleteMany({ model: 'user', where })).toBe(1)
+})
+
+it('excludes null from not_in and keeps Payload null handling for ne', async () => {
+  site = await startSite('serial')
+  await seed(3, "case n when 1 then 'east' when 2 then 'west' end")
+  const { adapter } = await site.payload.betterAuth.$context
+  for (const mode of ['sensitive', 'insensitive'] as const) {
+    for (const operator of ['not_in', 'ne'] as const) {
+      const where = [{ field: 'name', operator, mode, value: operator === 'ne' ? 'east' : ['east'] }]
+      const rows = await adapter.findMany({ model: 'user', where, sortBy: { field: 'id', direction: 'asc' } })
+      expect(rows.map(row => row.name)).toEqual(operator === 'ne' ? ['west', null] : ['west'])
+    }
+  }
+})
