@@ -1,0 +1,6 @@
+{
+  // Include the consumer type tests without emitting them in the package build.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "noEmit": true, "emitDeclarationOnly": false },
+  "include": ["src/**/*", "tests/types/**/*"]
+}

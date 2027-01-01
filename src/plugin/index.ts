@@ -25,7 +25,8 @@ import {
   type EnabledPluginsResult,
 } from '../utils/detectEnabledPlugins.js'
 import type { ApiKeyPermissionsConfig } from '../types/apiKey.js'
-import { getRoleField, hasAnyRole, normalizeRoles } from '../utils/access.js'
+import { getRoleField, hasAllRoles, hasAnyRole, normalizeRoles } from '../utils/access.js'
+import { getExistingFieldNames } from '../adapter/collections.js'
 import { leaveRecordsToUser } from '../adapter/deleteUser.js'
 import { payloadMajor, refuseAnotherPayload, warnAboutOpenRules } from './startupChecks.js'
 import { isApiKeyRequest, unknownScopes } from '../utils/apiKeyRequest.js'
@@ -431,10 +432,19 @@ async function keepEndpointCookies(req: PayloadRequest, response: Response, auth
   req.responseHeaders = headers
 }
 
+function apiKeyRolePolicy(admin?: BetterAuthPluginAdminOptions) {
+  return {
+    apiKeyRole: admin?.apiKey?.requiredRole ?? admin?.login?.requiredRole ?? 'admin',
+    apiKeyRequireAllRoles: admin?.apiKey?.requiredRole == null && admin?.login?.requireAllRoles === true &&
+      Array.isArray(admin.login.requiredRole) && admin.login.requiredRole.length > 0,
+  }
+}
+
 /**
  * Creates the auth endpoint handler that proxies requests to Better Auth.
  */
-function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions): PayloadHandler {
+function createAuthEndpointHandler(policy: ReturnType<typeof apiKeyRolePolicy>): PayloadHandler {
+  const matchesRole = policy.apiKeyRequireAllRoles ? hasAllRoles : hasAnyRole
   return async (req) => {
     const payloadWithAuth = req.payload as PayloadWithAuth
     const auth = payloadWithAuth.betterAuth
@@ -590,33 +600,23 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
           return refuse(401, 'Unauthorized')
         }
 
-        // Resolve required role: apiKey config > login config > default 'admin'.
-        // Read the config from THIS request's payload instance (falls back to
-        // the module value) so a second plugin instance can't relax the guard.
-        const requiredRole =
-          getApiKeyPermissionsConfig(req.payload)?.requiredRole ??
-          adminOptions?.login?.requiredRole ??
-          'admin'
+        // Find the auth collection slug from Payload's config
+        const authSlug = req.payload.config.custom?.betterAuth?.collectionSlugs?.user ??
+          req.payload.config.collections.find(
+            (c) => typeof c.auth === 'object' || c.auth === true
+          )?.slug ?? collectionSlug(req.payload.config, 'user')
 
-        if (requiredRole !== null) {
-          // Find the auth collection slug from Payload's config
-          const authSlug = req.payload.config.custom?.betterAuth?.collectionSlugs?.user ??
-            req.payload.config.collections.find(
-              (c) => typeof c.auth === 'object' || c.auth === true
-            )?.slug ?? collectionSlug(req.payload.config, 'user')
+        const user = (await req.payload.findByID({
+          collection: authSlug,
+          id: session.user.id,
+          depth: 0,
+          overrideAccess: true,
+        })) as Record<string, unknown> | null
 
-          const user = (await req.payload.findByID({
-            collection: authSlug,
-            id: session.user.id,
-            depth: 0,
-            overrideAccess: true,
-          })) as Record<string, unknown> | null
-
-          // Read roles from the property configured on betterAuthCollections().
-          const roleField = getRoleField(req.payload.config)
-          if (!hasAnyRole(user, normalizeRoles(requiredRole), roleField)) {
-            return refuse(403, 'Forbidden: insufficient permissions to manage API keys')
-          }
+        // Read roles from the property configured on betterAuthCollections().
+        const roleField = getRoleField(req.payload.config)
+        if (!matchesRole(user, normalizeRoles(policy.apiKeyRole), roleField)) {
+          return refuse(403, 'Forbidden: insufficient permissions to manage API keys')
         }
       }
 
@@ -648,8 +648,8 @@ function createAuthEndpointHandler(adminOptions?: BetterAuthPluginAdminOptions):
 /**
  * Generates Payload endpoints for Better Auth.
  */
-function generateAuthEndpoints(basePath: string, adminOptions?: BetterAuthPluginAdminOptions): Endpoint[] {
-  const handler = createAuthEndpointHandler(adminOptions)
+function generateAuthEndpoints(basePath: string, policy: ReturnType<typeof apiKeyRolePolicy>): Endpoint[] {
+  const handler = createAuthEndpointHandler(policy)
   const methods = ['get', 'post', 'patch', 'put', 'delete'] as const
 
   return methods.map((method) => ({
@@ -666,6 +666,14 @@ const PACKAGE = '@delmaredigital/payload-better-auth'
  * admin template lives in another package there, and Next.js is optional.
  */
 const forMajor = payloadMajor === 3 ? '' : '/payload-4'
+
+const pairedEntries = new Set(['components', 'components/auth', 'components/twoFactor', 'components/login-passkey', 'rsc', 'rsc/passkey', 'rsc/api-key'])
+
+function componentPath(path: string): string {
+  if (!forMajor || !path.startsWith(PACKAGE + '/')) return path
+  const [entry] = path.split('#', 1)
+  return pairedEntries.has(entry.slice(PACKAGE.length + 1)) ? entry + forMajor + path.slice(entry.length) : path
+}
 
 /**
  * Injects admin components into the Payload config when disableLocalStrategy is detected.
@@ -690,8 +698,7 @@ function injectAdminComponents(
   // Build logout button config
   const logoutButton = adminOptions.disableLogoutButton
     ? (existingComponents.logout as { Button?: string })?.Button
-    : adminOptions.logoutButtonComponent ??
-      `${PACKAGE}/components${forMajor}#LogoutButton`
+    : componentPath(adminOptions.logoutButtonComponent ?? `${PACKAGE}/components#LogoutButton`)
 
   // Build beforeLogin config. Payload renders `beforeLogin` inside its OWN
   // login view — which this plugin replaces below unless `disableLoginView` is
@@ -721,8 +728,7 @@ function injectAdminComponents(
         ...(Array.isArray(existingBeforeLogin)
           ? existingBeforeLogin
           : [existingBeforeLogin]),
-        adminOptions.beforeLoginComponent ??
-          `${PACKAGE}/components${forMajor}#BeforeLogin`,
+        componentPath(adminOptions.beforeLoginComponent ?? `${PACKAGE}/components#BeforeLogin`),
       ]
     : existingBeforeLogin
 
@@ -732,9 +738,7 @@ function injectAdminComponents(
   const newLoginView = adminOptions.disableLoginView
     ? undefined
     : {
-        Component:
-          adminOptions.loginViewComponent ??
-          `${PACKAGE}/rsc${forMajor}#LoginViewWrapper`,
+        Component: componentPath(adminOptions.loginViewComponent ?? `${PACKAGE}/rsc#LoginViewWrapper`),
         path: '/login' as const,
       }
 
@@ -881,7 +885,8 @@ function injectManagementComponents(
       return isRepeated ? ({ ...field, admin: { ...field.admin, condition: notOnOwnPage } } as typeof field) : field
     })
 
-    return { ...collection, fields: [...fields, ...securityFields] }
+    const names = getExistingFieldNames(fields)
+    return { ...collection, fields: [...fields, ...securityFields.filter(field => !names.has(field.name))] }
   })
 
   return {
@@ -942,6 +947,7 @@ export function createBetterAuthPlugin(
 
   // Store API key permissions config for access by management views
   apiKeyPermissionsConfig = options.admin?.apiKey
+  const keyPolicy = apiKeyRolePolicy(options.admin)
 
   return (siteConfig) => {
     const incomingConfig = refuseAnotherPayload(siteConfig)
@@ -967,7 +973,7 @@ export function createBetterAuthPlugin(
           ...(config.custom?.betterAuth as Record<string, unknown> | undefined),
           authBasePath,
           // `requirePermission` reads it: whose keys and tokens count.
-          apiKeyRole: options.admin?.apiKey?.requiredRole ?? options.admin?.login?.requiredRole ?? 'admin',
+          ...keyPolicy,
         },
       },
       admin: {
@@ -984,7 +990,7 @@ export function createBetterAuthPlugin(
 
     // Generate auth endpoints if enabled
     const authEndpoints = autoRegisterEndpoints
-      ? generateAuthEndpoints(authBasePath, options.admin)
+      ? generateAuthEndpoints(authBasePath, keyPolicy)
       : []
 
     // Merge endpoints
@@ -1013,7 +1019,7 @@ export function createBetterAuthPlugin(
         // sessions validate against the wrong data store.
         let auth: Auth
         try {
-          auth = createAuth(payload)
+          auth = await createAuth(payload)
         } catch (error) {
           console.error('[better-auth] Failed to create auth:', error)
           throw error
@@ -1122,9 +1128,10 @@ export type BetterAuthStrategyOptions = {
    * Better Auth always returns string IDs from `api.getSession()`, but Payload
    * relationship fields expect numbers when using serial IDs.
    *
+   * Use 'auto' to follow the initialized Payload database.
    * @default 'number'
    */
-  idType?: 'number' | 'text'
+  idType?: 'number' | 'text' | 'auto'
 }
 
 /**
@@ -1208,11 +1215,12 @@ export function apiKeyPermissionsToScopes(permissions: unknown): string[] {
 export function betterAuthStrategy(
   options: BetterAuthStrategyOptions = {}
 ): AuthStrategy {
-  const { idType = 'number' } = options
+  const { idType: configuredIdType = 'number' } = options
 
   return {
     name: 'better-auth',
     authenticate: async ({ payload, headers, canSetHeaders }: AuthStrategyFunctionArgs) => {
+      const idType = configuredIdType === 'auto' ? payload.db.defaultIDType : configuredIdType
       const usersCollection = options.usersCollection ?? collectionSlug(payload.config, 'user')
       const membersCollection = options.membersCollection ?? collectionSlug(payload.config, 'member')
       const apiKeysCollection = options.apiKeysCollection ?? collectionSlug(payload.config, 'apikey')

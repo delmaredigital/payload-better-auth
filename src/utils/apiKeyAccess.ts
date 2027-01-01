@@ -22,7 +22,7 @@
 
 import type { Access, PayloadRequest } from 'payload'
 import type { PayloadWithAuth } from '../types/betterAuth.js'
-import { getRoleField, hasAnyRole, normalizeRoles } from './access.js'
+import { getRoleField, hasAllRoles, hasAnyRole, normalizeRoles } from './access.js'
 import { isSessionUser, scopesOf, scopeSatisfies } from './credential.js'
 import { isBanned } from './ban.js'
 import { personOfKey } from './keyOwner.js'
@@ -160,8 +160,9 @@ function resolvedScopes(req: PayloadRequest): string[] | undefined {
  */
 function managesKeys({ payload }: PayloadRequest, user: object | null): boolean {
   const { custom } = payload?.config ?? {}
-  const role = (custom?.betterAuth as { apiKeyRole?: string | string[] } | undefined)?.apiKeyRole ?? 'admin'
-  return hasAnyRole(user, normalizeRoles(role), { roleField: getRoleField(payload?.config), allowTokens: true })
+  const policy = custom?.betterAuth
+  const matchesRole = policy?.apiKeyRequireAllRoles ? hasAllRoles : hasAnyRole
+  return matchesRole(user, normalizeRoles(policy?.apiKeyRole ?? 'admin'), { roleField: getRoleField(payload?.config), allowTokens: true })
 }
 
 let warned = false

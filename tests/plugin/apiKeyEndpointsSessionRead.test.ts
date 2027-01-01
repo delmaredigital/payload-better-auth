@@ -22,7 +22,7 @@ function makeConfig(): Config {
   } as unknown as Config
 }
 
-async function setup(getSession: ReturnType<typeof vi.fn>) {
+async function setup(getSession: ReturnType<typeof vi.fn>, admin?: Parameters<typeof createBetterAuthPlugin>[0]['admin']) {
   const createApiKey = vi.fn(async () => ({
     id: 'k1',
     key: 'sk_test_value',
@@ -39,7 +39,7 @@ async function setup(getSession: ReturnType<typeof vi.fn>) {
     api: { getSession, createApiKey },
     handler,
   }
-  const plugin = createBetterAuthPlugin({ createAuth: () => auth })
+  const plugin = createBetterAuthPlugin({ createAuth: () => auth, admin })
   const config = plugin(makeConfig())
   const payload = {
     config,
@@ -149,6 +149,18 @@ describe('api-key endpoint guard — session reads are refresh-free', () => {
     ;(member.payload.findByID as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'u1', role: 'user' })
     const reason = 'Forbidden: insufficient permissions to manage API keys'
     expect(await list(member)).toEqual([403, { message: reason, error: reason }])
+  })
+
+  it('keeps the inherited and explicit key policies local to each separate setup', async () => {
+    const requiredRole = ['admin', 'security']
+    const login = { requiredRole, requireAllRoles: true }
+    const inherited = await setup(session(), { login })
+    const explicit = await setup(session(), { login, apiKey: { requiredRole } })
+    const empty = await setup(session(), { login: { ...login, requiredRole: [] } })
+    for (const [site, allowed] of [[inherited, false], [explicit, true], [empty, false]] as const) {
+      const response = await authEndpoint(site.config, 'get').handler(request(site.payload, 'GET', '/api/auth/api-key/list'))
+      expect(response.status).toBe(allowed ? 200 : 403)
+    }
   })
 
   it('still rejects an unauthenticated caller before anything reaches Better Auth', async () => {

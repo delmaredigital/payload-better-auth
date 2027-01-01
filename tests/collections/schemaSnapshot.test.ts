@@ -10,26 +10,7 @@
  * `pnpm vitest run -u tests/collections/schemaSnapshot.test.ts` — never update blindly.
  */
 
-import { apiKey } from '@better-auth/api-key'
-import { oauthProvider } from '@better-auth/oauth-provider'
-import { passkey } from '@better-auth/passkey'
-import {
-  admin,
-  anonymous,
-  bearer,
-  emailOTP,
-  genericOAuth,
-  jwt,
-  magicLink,
-  multiSession,
-  oneTap,
-  oneTimeToken,
-  openAPI,
-  organization,
-  phoneNumber,
-  twoFactor,
-  username,
-} from 'better-auth/plugins'
+import { fullPlugins } from './fullPlugins.js'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -113,29 +94,7 @@ describe('generated Better Auth schema', () => {
             role: { type: 'string', defaultValue: 'user', input: false },
           },
         },
-        // Keep this set and its options aligned with src/scripts/generate-types.ts.
-        plugins: [
-          username(),
-          admin(),
-          apiKey(),
-          passkey(),
-          bearer(),
-          emailOTP({ sendVerificationOTP: async () => {} }),
-          magicLink({ sendMagicLink: async () => {} }),
-          phoneNumber({ sendOTP: async () => {} }),
-          oneTap(),
-          anonymous(),
-          multiSession(),
-          oneTimeToken(),
-          oauthProvider({ loginPage: '', consentPage: '' }),
-          genericOAuth({
-            config: [{ providerId: 'generic', clientId: 'generic', clientSecret: 'generic' }],
-          }),
-          openAPI(),
-          organization({ teams: { enabled: true } }),
-          jwt(),
-          twoFactor(),
-        ],
+        plugins: fullPlugins(),
       },
     })).toMatchFileSnapshot('__snapshots__/schema-plugins.json')
   })

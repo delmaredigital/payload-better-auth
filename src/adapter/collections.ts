@@ -168,6 +168,8 @@ export type BetterAuthCollectionsOptions = {
   /**
    * Customize a generated collection before it's added to config.
    * Use this to add hooks, modify fields, or adjust any collection setting.
+   * Built-in models restore the plugin default for any omitted access operation.
+   * Site-defined plugin models keep Payload's signed-in default for those operations.
    *
    * @example
    * ```ts
@@ -640,6 +642,15 @@ function collectionFields(
   return fields
 }
 
+// Default access: admin-only read/delete, disabled manual create/update via admin UI
+// The adapter uses overrideAccess: true for programmatic operations from Better Auth
+const defaultAccess: NonNullable<CollectionConfig['access']> = {
+  read: isAdmin(),
+  create: () => false, // Manual creation disabled - Better Auth manages these
+  update: () => false, // Manual update disabled - Better Auth manages these
+  delete: isAdmin(),
+}
+
 function generateCollection(
   modelKey: string,
   table: ReturnType<typeof getAuthTables>[string],
@@ -656,15 +667,6 @@ function generateCollection(
   const titleField = ['name', 'email', 'title', 'identifier'].find((f) =>
     fields.some((field) => 'name' in field && field.name === f)
   )
-
-  // Default access: admin-only read/delete, disabled manual create/update via admin UI
-  // The adapter uses overrideAccess: true for programmatic operations from Better Auth
-  const defaultAccess: NonNullable<CollectionConfig['access']> = {
-    read: isAdmin(),
-    create: () => false, // Manual creation disabled - Better Auth manages these
-    update: () => false, // Manual update disabled - Better Auth manages these
-    delete: isAdmin(),
-  }
 
   const indexes = buildCompoundIndexes(table, fields)
   const text = adminText(modelKey, fields)
@@ -704,11 +706,36 @@ function withDefaults(access: CollectionAccess, fallback: Access): CollectionAcc
   return { read: fallback, create: fallback, update: fallback, delete: fallback, ...Object.fromEntries(given) }
 }
 
+// Read model keys from the installed plugin's schema so modelName and pluralization
+// never decide access, and new tables from a known plugin get the same protection.
+const authSchemaPlugins = new Set([
+  'organization', 'api-key', 'passkey', 'two-factor', 'jwt', 'oauth-provider', 'oidc-provider',
+  'device-authorization', 'siwe', 'sso', 'scim', 'stripe',
+])
+
+export function restoreGeneratedAccess(collection: CollectionConfig, defaults: CollectionAccess, versionRead: Access, warnings: string[]) {
+  const supplied = Object.fromEntries(Object.entries(collection.access ?? {}).filter(([, rule]) => rule !== undefined))
+  const expected = payloadMajor === 3 && collection.versions ? { ...defaults, readVersions: versionRead } : defaults
+  const missing = Object.keys(expected).filter(operation => !supplied[operation])
+  if (missing.length) {
+    warnings.push(`"${collection.slug}": ${missing.join(', ')}`)
+  }
+  return { ...expected, ...supplied } as CollectionAccess
+}
+
+export function warnAboutRestoredAccess(warnings: string[]) {
+  if (warnings.length) console.warn(`[betterAuthCollections] Restored default rules omitted by customizeCollection on ${warnings.join('; ')}. Return an explicit rule for each operation you want to change.`)
+}
+
 const signedIn: Access = ({ req }) => Boolean(req.user)
 
 // Server-supplied documents can lack the collection attached by HTTP authentication.
 function matchesUserCollection(user: PayloadRequest['user'], slug: string): boolean {
   return !user?.collection || user.collection === slug
+}
+
+export function scopeGeneratedAccess(access: CollectionAccess, usersSlug: string): CollectionAccess {
+  return restrictAccess(access, user => matchesUserCollection(user, usersSlug))
 }
 
 function restrictAccess(access: CollectionAccess, accepts: (user: PayloadRequest['user']) => boolean): CollectionAccess {
@@ -1042,11 +1069,18 @@ export function betterAuthCollections(
     )
 
     const tables = getAuthTables(betterAuthOptions)
+    const warnings: string[] = []
     const generatedCollections: CollectionConfig[] = []
     const augmentedCollections: CollectionConfig[] = []
 
     const slugOf = (modelName: string) => usePlural ? pluralize(modelName) : modelName
     const collectionSlugs = Object.fromEntries(Object.entries(tables).map(([key, table]) => [key, slugOf(table.modelName ?? key)]))
+    const managedModels = new Set(['user', 'rateLimit', ...AUTH_MODELS])
+    for (const plugin of betterAuthOptions.plugins ?? []) {
+      if (authSchemaPlugins.has(plugin.id)) {
+        for (const model of Object.keys(plugin.schema ?? {})) managedModels.add(model)
+      }
+    }
     const usersSlug = collectionSlugs.user
     if (!usePlural && usersSlug === 'user' && skipCollections.includes('user') &&
         !existingCollections.has('user') && existingCollections.has('users')) {
@@ -1152,9 +1186,11 @@ export function betterAuthCollections(
       }
 
       // Scope even the operations the site left to Payload. On v4, version reads inherit read.
-      const rules = withDefaults(collection.access ?? {}, signedIn)
+      const rules = managedModels.has(modelKey)
+        ? restoreGeneratedAccess(collection, defaultAccess, isAdmin(), warnings)
+        : withDefaults(collection.access ?? {}, signedIn)
       if (payloadMajor === 3 && collection.versions && !rules.readVersions) rules.readVersions = signedIn
-      generatedCollections.push({ ...collection, access: restrictAccess(rules, user => matchesUserCollection(user, usersSlug)) })
+      generatedCollections.push({ ...collection, access: scopeGeneratedAccess(rules, usersSlug) })
     }
 
     // Merge: replace augmented collections, add new ones
@@ -1165,6 +1201,10 @@ export function betterAuthCollections(
 
     return {
       ...incomingConfig,
+      ...(warnings.length && { onInit: async (payload) => {
+        warnAboutRestoredAccess(warnings)
+        await incomingConfig.onInit?.(payload)
+      } }),
       ...(incomingConfig.db && { db: deleteRecordsWithUsers(incomingConfig.db, usersSlug, deleteOptions) }),
       collections: [...finalCollections, ...generatedCollections].map((collection) => {
         const model = AUTH_MODELS.find((key) => collectionSlugs[key] === collection.slug)
@@ -1191,7 +1231,7 @@ export function betterAuthCollections(
  * first-user guard and the access checks reading different properties, so
  * they throw instead.
  */
-function resolveRoleField(topLevel?: string, legacy?: string): string {
+export function resolveRoleField(topLevel?: string, legacy?: string): string {
   for (const [name, value] of [
     ['roleField', topLevel],
     ['firstUserAdmin.roleField', legacy],

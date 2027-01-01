@@ -98,6 +98,17 @@ describe('betterAuthStrategy — user shape on the session (cookie / API key) pa
     verifyBearerToken.mockReset()
   })
 
+  it('keeps numeric session metadata for legacy callers while auto follows a text database', async () => {
+    const payload = {
+      ...createMockPayload({ users: [testUser] }),
+      db: { defaultIDType: 'text' },
+      betterAuth: cookieSession(testUser.id, { tenantId: '007' }),
+    }
+    const request = { payload: payload as any, headers: createMockHeaders() }
+    expect((await betterAuthStrategy().authenticate(request)).user).toMatchObject({ tenantId: 7 })
+    expect((await betterAuthStrategy({ idType: 'auto' }).authenticate(request)).user).toMatchObject({ tenantId: '007' })
+  })
+
   it('stamps collection and _strategy on the returned user', async () => {
     const mockPayload = createMockPayload({ users: [testUser] })
     mockPayload.betterAuth = cookieSession('user-1')

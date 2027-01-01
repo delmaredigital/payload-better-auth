@@ -22,6 +22,7 @@ import {
   isAdmin,
   isAdminOrSelf,
   payloadAdapter,
+  payloadBetterAuth,
   requirePermission,
 } from '../../src/index.js'
 
@@ -117,6 +118,9 @@ export const quickStartAccess: CollectionConfig['access'] = {
 }
 
 type SiteOptions = {
+  oneCall?: 'existing' | 'generated'
+  adminOptions?: Parameters<typeof createBetterAuthPlugin>[0]['admin']
+  usersVersions?: CollectionConfig['versions']
   authBasePath?: string
   disabledPaths?: BetterAuthOptions['disabledPaths']
   usersSlug?: string
@@ -141,15 +145,19 @@ type SiteOptions = {
 }
 
 export async function startSite(idType: IDType, {
-  usersAccess = quickStartAccess, usersHooks, collections, usersSlug, userModelName, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
+  oneCall, adminOptions, usersVersions, usersAccess = quickStartAccess, usersHooks, collections, usersSlug, userModelName, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
   authBasePath, disabledPaths, transactions, cookies, session, secondaryStorage, usersFields = [], trustedOrigins = [ORIGIN], disableOriginCheck, inferBaseURL,
 }: SiteOptions = {}) {
   const betterAuthOptions = {
+    baseURL: inferBaseURL ? undefined : ORIGIN,
+    secret: 'better-auth-secret-for-the-integration-tests',
+    trustedOrigins,
+    advanced: { cookies, disableOriginCheck },
     basePath: authBasePath && `/api${authBasePath}`,
     disabledPaths,
     user: {
       modelName: userModelName,
-      additionalFields: { role: { type: 'string', defaultValue: 'user', input: false }, ...additionalFields },
+      additionalFields: oneCall === 'generated' ? additionalFields : { role: { type: 'string', defaultValue: 'user', input: false }, ...additionalFields },
       deleteUser: { enabled: true },
     },
     emailAndPassword: { enabled: true },
@@ -171,11 +179,11 @@ export async function startSite(idType: IDType, {
     secret: 'payload-secret-for-the-integration-tests',
     telemetry: false,
     logger: { options: { level: 'error' } },
-    admin: { user: userSlug, importMap: { autoGenerate: false } },
+    admin: { ...(!oneCall && { user: userSlug }), importMap: { autoGenerate: false } },
     typescript: { autoGenerate: false },
     db: await database(idType, transactions),
     collections: [
-      {
+      ...(oneCall === 'generated' ? [] : oneCall === 'existing' ? [{ slug: userSlug, fields: usersFields, versions: usersVersions }] : [{
         slug: userSlug,
         auth: { disableLocalStrategy: true, strategies: [betterAuthStrategy({ idType: idType === 'uuid' ? 'text' : 'number' })] },
         access: usersAccess,
@@ -188,7 +196,7 @@ export async function startSite(idType: IDType, {
           { name: 'role', type: 'select', defaultValue: 'user', options: ['user', 'admin'] },
           ...usersFields,
         ],
-      },
+      } satisfies CollectionConfig]),
       {
         slug: 'notes',
         access: {
@@ -205,19 +213,18 @@ export async function startSite(idType: IDType, {
       },
     ],
     plugins: [
-      betterAuthCollections({ betterAuthOptions, skipCollections: ['user'], ...collections }),
-      createBetterAuthPlugin({
-        authBasePath,
-        admin: { betterAuthOptions },
-        createAuth: (payload) => betterAuth({
-          ...betterAuthOptions,
-          database: payloadAdapter({ payloadClient: payload }),
-          advanced: { cookies, disableOriginCheck, database: { generateId: idType } },
-          baseURL: inferBaseURL ? undefined : ORIGIN,
-          secret: 'better-auth-secret-for-the-integration-tests',
-          trustedOrigins,
+      ...(oneCall ? [payloadBetterAuth({ ...collections, authBasePath, admin: adminOptions, options: betterAuthOptions, auth: options => betterAuth(options) })] : [
+        betterAuthCollections({ betterAuthOptions, skipCollections: ['user'], ...collections }),
+        createBetterAuthPlugin({
+          authBasePath,
+          admin: { ...adminOptions, betterAuthOptions },
+          createAuth: (payload) => betterAuth({
+            ...betterAuthOptions,
+            database: payloadAdapter({ payloadClient: payload }),
+            advanced: { cookies, disableOriginCheck, database: { generateId: idType } },
+          }),
         }),
-      }),
+      ]),
       ...latePlugins,
     ],
   })

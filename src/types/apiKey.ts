@@ -37,7 +37,7 @@ export type ApiKeyPermissionsConfig = {
    * Role(s) required to create, update, and delete API keys.
    * - string: Single role required (e.g., 'admin')
    * - string[]: Any matching role grants access
-   * - null: Allow any authenticated user (not recommended)
+   * - null or omitted: Inherit the login role policy, including requireAllRoles.
    * @default Inherits from admin.login.requiredRole, or 'admin' if unset
    */
   requiredRole?: string | string[] | null

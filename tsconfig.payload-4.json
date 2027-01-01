@@ -1,6 +1,6 @@
 {
   // The same source, typechecked against the copy of Payload 4 in compat/.
-  "extends": "./tsconfig.json",
+  "extends": "./tsconfig.typecheck.json",
   "compilerOptions": {
     "declaration": false,
     "emitDeclarationOnly": false,

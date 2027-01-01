@@ -83,17 +83,31 @@ export async function warnAboutOpenRules(payload: BasePayload, auth?: unknown): 
   await warnAboutOpenTokens(payload, auth)
 }
 
+export function* roleInputFixes(options: Parameters<typeof getAuthTables>[0], role: string, fields = getAuthTables(options).user.fields) {
+  for (const [key, field] of Object.entries(fields)) {
+    if ((field.fieldName ?? key) !== role) continue
+    if (field.input !== false) {
+      yield `Set \`input: false\` on \`user.additionalFields.${key}\` in your Better Auth options.`
+      continue
+    }
+    // Better Auth's request parser applies plugin fields after additionalFields.
+    const override = options.plugins?.filter(plugin => plugin.schema?.user?.fields?.[key]).at(-1)
+    if (override && override.schema!.user.fields[key].input !== false) {
+      yield `Set input: false on user field '${key}' in plugin '${override.id}', which overrides the role's input setting.`
+    }
+  }
+}
+
 function warnAboutRoleInput(payload: BasePayload, auth: unknown): void {
   const options = (auth as { options?: Parameters<typeof getAuthTables>[0] } | undefined)?.options
   if (!options) return
 
   const roleField = getRoleField(payload.config)
-  for (const [key, field] of Object.entries(getAuthTables(options).user.fields)) {
-    if ((field.fieldName ?? key) !== roleField || field.input === false) continue
+  for (const fix of roleInputFixes(options, roleField)) {
     console.warn(
       `\n⚠️  [payload-better-auth] SECURITY: Better Auth accepts client input for the user role field "${roleField}".\n` +
       '   Signed-in users can change their own role and make themselves administrators.\n' +
-      `   Set \`input: false\` on \`user.additionalFields.${key}\` in your Better Auth options.\n` +
+      `   ${fix}\n` +
       '   Then check who has the admin role.\n'
     )
   }
@@ -120,7 +134,16 @@ async function warnAboutOtherAuthCollections(payload: BasePayload, target: Sanit
   for (const source of payload.config.collections.filter(c => c.auth && c.slug !== slug)) {
     const { canHaveRole, user } = madeUpUser(payload, source)
     const people = [user]
-    if (canHaveRole) people.push(madeUpUser(payload, source, 'admin').user)
+    if (canHaveRole) {
+      const login = payload.config.custom?.betterAuth?.login
+      const required = normalizeRoles(login?.requiredRole)
+      for (const role of new Set(['admin', ...required])) people.push(madeUpUser(payload, source, role).user)
+      const field = source.flattenedFields.find(field => field.name === getRoleField(payload.config))
+      if (login?.requireAllRoles && required.length > 1 &&
+          (source.auth?.strategies?.length || field?.type === 'json' || (field && 'hasMany' in field && field.hasMany))) {
+        people.push({ ...user, [getRoleField(payload.config)]: required })
+      }
+    }
     const open: string[] = []
     // Payload checks the admin user's collection before it asks access.admin.
     for (const operation of ['read', 'create', 'update', 'delete', 'readVersions'] as const) {

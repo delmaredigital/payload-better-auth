@@ -18,6 +18,9 @@ export {
 } from './adapter/collections.js'
 export type { BetterAuthCollectionsOptions } from './adapter/collections.js'
 
+// One-call setup
+export { payloadBetterAuth, type PayloadBetterAuthOptions } from './plugin/payloadBetterAuth.js'
+
 // Payload plugin and strategy
 export {
   createBetterAuthPlugin,

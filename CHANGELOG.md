@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- The one-call setup reserves management of users for `firstUserAdmin.adminRole` (default `admin`). Additional panel login roles grant panel access only on the Users collection. Startup rejects roles writable through Better Auth and names the required `input: false` setting.
+- When API-key management inherits multiple panel login roles and `admin.login.requireAllRoles` is enabled, the API-key endpoints and permission helpers require all those roles. An explicit `admin.apiKey.requiredRole` list still accepts any listed role.
+- On Payload 3, sites with versions enabled on an existing Better Auth users collection need a separate rule for reading version history. The one-call setup now fills a missing `access.readVersions` with an administrator check. Payload 4 inherits the collection’s read rule.
+
+### Changed
+
+- If `customizeCollection` leaves out an access rule on a built-in Better Auth collection, the plugin now restores its default for that operation and lists it at startup. Generated auth tables allow administrators to read and delete records and reserve creation and updates for Better Auth. On Payload 3 their version history is also administrator-only. Payload 4 inherits the read rule for versions. To keep the old signed-in behavior for a particular operation, return it explicitly, for example `update: ({ req }) => Boolean(req.user)`. Site-defined plugin models keep their previous defaults.
+
+### Added
+
+- Configure Better Auth once with `payloadBetterAuth({ options, auth })`. It sets up users, plugin collections and admin login, and picks the ID settings and auth route for your Payload site. Existing users collections and the separate setup functions are still supported.
+
 ## [0.41.2] - 2027-01-01
 
 There is no database migration for the built-in schemas. See below if you have a second auth collection, versioned users on Payload 3, a custom role field or function defaults.

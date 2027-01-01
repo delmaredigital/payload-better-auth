@@ -110,6 +110,26 @@ describe('the warning about an open users collection', () => {
       .toContain('to use: read.')
   })
 
+  it('checks configured login roles only when the other collection can supply them', async () => {
+    const plugins: Plugin[] = [config => ({
+      ...config, custom: { ...config.custom, betterAuth: { login: { requiredRole: ['editor', 'manager'], requireAllRoles: true } } },
+    })]
+    const scope = { userSlug: 'staff' }
+    const staff: CollectionConfig = {
+      slug: 'staff', fields: [role], auth: { strategies: [betterAuthStrategy()] }, versions: false,
+      access: {
+        create: isAdmin(scope), delete: isAdmin({ adminRoles: ['editor', 'manager'], requireAllRoles: true }),
+        read: isAdminOrSelf(scope), update: canUpdateOwnFields(scope),
+      },
+    }
+    const check = (fields: Field[]) => warnings({}, [], {
+      plugins, admin: { user: 'staff' }, collections: [{ ...staff, fields: [{ ...role }] }, { slug: 'customers', auth: true, fields }],
+    })
+    expect(await check([])).toBe('')
+    expect(await check([{ ...role }])).toBe('')
+    expect(await check([{ name: 'role', type: 'json' }])).toContain('to use: delete.')
+  })
+
   it('leaves collections alone that do not sign in with Better Auth', async () => {
     expect(await warnings(closed, [role], { collections: [{ slug: 'users', auth: true, fields: [] }] })).toBe('')
   })

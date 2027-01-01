@@ -51,6 +51,8 @@ export type RoleCheckConfig = TokenOptIn & {
    * @default ['admin']
    */
   adminRoles?: string[]
+  /** Require every listed admin role. Defaults to accepting any one. */
+  requireAllRoles?: boolean
   /**
    * User property that holds the role(s). Leave unset to use the `roleField`
    * configured on `betterAuthCollections()` (read from the request's Payload
@@ -236,8 +238,9 @@ export function hasAdminRoles(
 ): (args: { req: PayloadRequest }) => boolean {
   const { adminRoles = ['admin'], roleField, allowTokens, userSlug } = config
 
+  const matches = config.requireAllRoles ? hasAllRoles : hasAnyRole
   return ({ req }) => {
-    return hasAnyRole(req.user, adminRoles, { roleField: roleFieldFor(req, roleField), allowTokens, userSlug })
+    return matches(req.user, adminRoles, { roleField: roleFieldFor(req, roleField), allowTokens, userSlug })
   }
 }
 

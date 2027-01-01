@@ -368,15 +368,16 @@ describe('sites that differ', () => {
     await member.signUp('member')
     const body = { name: 'Club', slug: 'club' }
     expect((await signedIn.fetch('/organizations', { body })).status).toBe(403)
-    const created = await member.fetch('/organizations', { body })
-    expect(created.status).toBe(201)
-    const path = `/organizations/${created.json.doc.id}`
+    expect((await member.fetch('/organizations', { body })).status).toBe(403)
+    const org = await staff.fetch('/auth/organization/create', { body })
+    expect(org.status).toBe(200)
+    const path = `/organizations/${org.json.id}`
     const update = { method: 'PATCH', body: { name: 'New club' } }
     expect((await signedIn.fetch(path, update)).status).toBe(403)
-    expect((await member.fetch(path, update)).json.doc.name).toBe('New club')
-    expect((await member.fetch('/organizations/versions')).status).toBe(200)
+    expect((await member.fetch(path, update)).status).toBe(403)
+    expect((await member.fetch('/organizations/versions')).status).toBe(onPayload4 ? 200 : 403)
     expect((await signedIn.fetch(path, { method: 'DELETE' })).status).toBe(403)
-    expect((await member.fetch(path, { method: 'DELETE' })).status).toBe(200)
+    expect((await member.fetch(path, { method: 'DELETE' })).status).toBe(403)
   })
 
   it('warns at startup and keeps serving profiles when the role accepts input', async () => {

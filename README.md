@@ -38,188 +38,49 @@ You need matching Payload packages (3.95.0 or later 3.x, or 4.0.0-beta.15 or lat
 
 ## Quick Start
 
-### 1. Auth Configuration
-
-```ts
-// src/lib/auth/config.ts
-import type { BetterAuthOptions } from 'better-auth'
-
-export const betterAuthOptions: Partial<BetterAuthOptions> = {
-  user: {
-    additionalFields: {
-      // `input: false` keeps `role` server-only — clients cannot set it at
-      // sign-up. Role is assigned by the first-user-admin hook; configure the
-      // default self-sign-up role via `firstUserAdmin: { defaultRole }`.
-      role: { type: 'string', defaultValue: 'user', input: false },
-    },
-  },
-  emailAndPassword: { enabled: true },
-}
-```
-
-### 2. Users Collection
-
-```ts
-// src/collections/Users/index.ts
-import type { CollectionConfig } from 'payload'
-import {
-  betterAuthStrategy,
-  canUpdateOwnFields,
-  hasAdminRoles,
-  isAdmin,
-  isAdminOrSelf,
-} from '@delmaredigital/payload-better-auth'
-
-export const Users: CollectionConfig = {
-  slug: 'users',
-  auth: {
-    disableLocalStrategy: true,
-    strategies: [betterAuthStrategy()],
-  },
-  access: {
-    // Keep all of these. Payload opens an operation without a rule to every signed-in
-    // user, who could then change their own role.
-    read: isAdminOrSelf(),
-    create: isAdmin(),
-    update: canUpdateOwnFields({ allowedFields: ['name'] }),
-    delete: isAdmin(),
-    admin: hasAdminRoles(),
-  },
-  fields: [
-    { name: 'email', type: 'email', required: true, unique: true },
-    { name: 'emailVerified', type: 'checkbox', defaultValue: false },
-    { name: 'name', type: 'text' },
-    { name: 'image', type: 'text' },
-    {
-      name: 'role',
-      type: 'select',
-      defaultValue: 'user',
-      options: [
-        { label: 'User', value: 'user' },
-        { label: 'Admin', value: 'admin' },
-      ],
-    },
-  ],
-}
-```
-
-People can change their own name, and admins can change everything. Sign-up goes
-through Better Auth and does not need `create`. These helpers refuse API keys
-and OAuth access tokens; to let them in, see the [API keys guide](https://plugins.delmaredigital.com/docs/better-auth/guides/api-keys).
-
-If your site has a second auth collection, pass `userSlug: 'users'` (or your Better Auth users collection slug) to the role and self-access helpers on your users collection.
-
-Every `additionalFields` entry needs a matching field here. Scalars map to the
-obvious Payload type; an array-typed one (`string[]` / `number[]`) needs a field
-that stores an array — `json`, or `select` with `hasMany: true` — because the
-adapter writes real arrays, not serialized ones:
-
-```ts
-// better auth: roles: { type: 'string[]' }
-{ name: 'roles', type: 'json' }
-```
-
-### Naming the role field
-
-The plugin reads roles from `user.role` by default. To keep them somewhere else,
-such as a `roles` array, set `roleField` once on `betterAuthCollections()`:
-
-```ts
-betterAuthCollections({ betterAuthOptions, roleField: 'roles' })
-```
-
-The first-user-admin guard, the saveToJWT field list, the access helpers, the
-admin login role gate and the API-key management gate all read that value.
-`firstUserAdmin.roleField` is the older spelling of the same setting and still
-works. For types, wrap the generated user: `WithRoleField<User, 'roles', string[]>`.
-
-Better Auth's `fieldName` mapping (`role: { type: 'string', fieldName: 'roles' }`)
-renames where the value is stored, and the adapter handles it. Here that stored
-name is also the Payload field name, so Payload-side checks see `user.roles` while
-Better Auth's session user keeps `role`. Set `roleField` to the stored name
-(`'roles'`); the admin login gate translates it to the session key on its own.
-Use `fieldName` when you want the column renamed under Better Auth's key; use
-`roleField` when the property itself is called something else.
-
-Called directly, `hasAnyRole(user, roles)` and `hasAllRoles(user, roles)` still
-default to `role` for backward compatibility — with a custom field, pass the
-name as the third argument (`hasAnyRole(user, ['admin'], 'roles')`) or the check
-reads the wrong property. The access helpers (`isAdmin`, `hasRole`,
-`isAdminOrSelf`, …) do this for you: they read the configured `roleField` off
-the request's Payload config and also accept a `roleField` option of their own.
-
-`roleField` is published by `betterAuthCollections()`, so setups that skip
-it have no configured value and every gate falls back to `role`. To use another
-name there, either set it on your Payload config yourself
-(`custom: { betterAuth: { roleField: 'roles' } }`) or pass `roleField` to each
-helper and the `roleField` prop to a standalone `LoginView`.
-
-> Upgrading from 0.11.x with the oauth-provider plugin or an array-typed
-> `additionalField`? Those columns hold JSON strings and need converting once —
-> see [Migrating stringified arrays](#migrating-stringified-arrays-0120).
-
-### 3. Payload Config
+### 1. Configure Payload and Better Auth
 
 ```ts
 // src/payload.config.ts
-import { buildConfig } from 'payload'
 import { postgresAdapter } from '@payloadcms/db-postgres'
-import { betterAuth } from 'better-auth'
-import {
-  betterAuthCollections,
-  createBetterAuthPlugin,
-  payloadAdapter,
-} from '@delmaredigital/payload-better-auth'
-import { betterAuthOptions } from './lib/auth/config'
-import { Users } from './collections/Users'
-import { getBaseUrl } from './lib/auth/getBaseUrl'
+import { payloadBetterAuth } from '@delmaredigital/payload-better-auth'
+import { betterAuth, type BetterAuthOptions } from 'better-auth'
+import { buildConfig } from 'payload'
 
-const baseUrl = getBaseUrl()
+const options = {
+  emailAndPassword: { enabled: true },
+} satisfies BetterAuthOptions
 
 export default buildConfig({
-  collections: [Users],
-  plugins: [
-    betterAuthCollections({
-      betterAuthOptions,
-      skipCollections: ['user'],
-    }),
-    createBetterAuthPlugin({
-      createAuth: (payload) =>
-        betterAuth({
-          ...betterAuthOptions,
-          database: payloadAdapter({ payloadClient: payload }),
-          advanced: { database: { generateId: 'serial' } },
-          baseURL: baseUrl,
-          secret: process.env.BETTER_AUTH_SECRET,
-          trustedOrigins: [baseUrl],
-        }),
-    }),
-  ],
-  db: postgresAdapter({
-    pool: { connectionString: process.env.DATABASE_URL },
-  }),
+  secret: process.env.PAYLOAD_SECRET!,
+  db: postgresAdapter({ pool: { connectionString: process.env.DATABASE_URL } }),
+  plugins: [payloadBetterAuth({ options, auth: options => betterAuth(options) })],
 })
 ```
 
-### 4. Client-Side Auth
+Set `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` for your site. Add Better Auth plugins to `options.plugins` once. The same options configure their collections, the admin UI and the auth instance. Use `PayloadWithAuth<typeof options>` to type `payload.betterAuth.api`.
+
+The plugin creates the users collection and makes the first registered user an admin. Better Auth’s `user.additionalFields` become Payload fields automatically, and a field you define yourself takes precedence. If you declare the role field, set `input: false` so only server-side code can assign it. Members can read their own record and update their name. If you already have a users collection, keep it when switching setups. Its fields, access rules, versions and authorship settings stay in effect. Missing access rules receive the quick-start defaults. For the built-in admin login, include the role in Better Auth’s user schema so it appears in the session. A collection using Payload login must explicitly set `auth.disableLocalStrategy: true` to switch.
+
+### Naming the role field
+
+Set `roleField` to the stored name if you use a field other than `role`. For example, when Better Auth stores `role` under `fieldName: 'roles'`, pass `roleField: 'roles'` to `payloadBetterAuth()`. The first-user hook, access helpers and admin login use that field. `firstUserAdmin.adminRole` chooses who can manage users (default `admin`), and `admin.login.requiredRole` chooses who can open the panel.
+
+### 2. Client-Side Auth
 
 ```ts
 // src/lib/auth/client.ts
 'use client'
 
-import { createAuthClient, twoFactorClient } from '@delmaredigital/payload-better-auth/client'
-import { passkeyClient } from '@better-auth/passkey/client'
+import { createAuthClient } from '@delmaredigital/payload-better-auth/client'
 
-export const authClient = createAuthClient({
-  plugins: [twoFactorClient(), passkeyClient()],
-})
-
-export const { useSession, signIn, signUp, signOut, twoFactor, passkey } = authClient
+export const authClient = createAuthClient()
+export const { useSession, signIn, signUp, signOut } = authClient
 ```
 
-> Listing plugins inline (rather than using `createPayloadAuthClient()` or spreading `payloadAuthPlugins`) ensures `twoFactor` and other plugin methods are typed on the returned client.
+If your site uses Better Auth plugins with a client counterpart, list those client plugins inline in `createAuthClient({ plugins: [...] })` to keep their methods typed.
 
-### 5. Server-Side Session
+### 3. Server-Side Session
 
 ```ts
 import { headers } from 'next/headers'
@@ -250,17 +111,11 @@ export async function GET(req: Request) {
 
 **That's it!** The plugin automatically registers auth API endpoints at `/api/auth/*`, injects admin UI components, and handles session management.
 
-> **Using a non-default API route?** The plugin mounts Better Auth at `routes.api` + `authBasePath`, and Better Auth's own router 404s any request outside its `basePath` (default `/api/auth`). If your Payload config sets `routes: { api: '/api/payload' }`, tell Better Auth where it lives:
->
-> ```ts
-> // inside createAuth
-> betterAuth({
->   basePath: '/api/payload/auth', // <routes.api> + <authBasePath>
->   // ...
-> })
-> ```
->
-> The plugin's admin components pick up `routes.api` automatically, and the plugin logs an error at startup (naming the exact value to set) if `basePath` doesn't match the mount.
+The one-call setup derives Better Auth's `basePath` from Payload's API route and the auth mount. With the passkey plugin installed and listed in `options.plugins`, it selects the passkey login page automatically.
+
+### Set it up in separate steps
+
+You can still define your Users collection with `betterAuthStrategy()`, generate plugin collections with `betterAuthCollections()`, and initialize Better Auth with `createBetterAuthPlugin()` and `payloadAdapter()`. Pass the same Better Auth options to the collection generator, auth factory and admin UI. See the [manual setup and users collection](https://plugins.delmaredigital.com/docs/better-auth/quick-start).
 
 ---
 
@@ -274,7 +129,9 @@ See the [Payload 4 guide](https://plugins.delmaredigital.com/docs/better-auth/up
 
 ## Upgrade notes
 
-> ⚠️ **Upgrading to 0.40?** If your users collection has no `create`, `update` and `delete` rules, as in this README before 0.40, any signed-in user can make themselves an admin. Add [the users collection rules](#2-users-collection) and check who has the admin role. Also, `isAdmin()` and the other role helpers now refuse OAuth access tokens and API keys, which used to act with all rights of their owner. If your own rules check `req.user.role === 'admin'`, as this README once showed, those still let them in: use `isAdmin()`. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-40)
+> **Upgrading to 0.42?** If your `customizeCollection` callback replaces the access rules on a built-in Better Auth collection, startup lists the omitted operations that now receive the plugin defaults. To continue allowing signed-in Better Auth users to perform an operation, return an explicit rule such as `update: ({ req }) => Boolean(req.user)`.
+
+> ⚠️ **Upgrading to 0.40?** If your users collection has no `create`, `update` and `delete` rules, as in this README before 0.40, any signed-in user can make themselves an admin. Add [the users collection rules](https://plugins.delmaredigital.com/docs/better-auth/quick-start) and check who has the admin role. Also, `isAdmin()` and the other role helpers now refuse OAuth access tokens and API keys, which used to act with all rights of their owner. If your own rules check `req.user.role === 'admin'`, as this README once showed, those still let them in: use `isAdmin()`. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-40)
 
 > ⚠️ **Upgrading to 0.15?** Upgrade Payload and your matching database adapter to 3.95.0 or later 3.x first. Earlier SQL adapters can report a failed commit as a successful save. Check your Node, Next.js and React versions before installing. [Upgrade guide](https://plugins.delmaredigital.com/docs/better-auth/upgrading/v0-15)
 
