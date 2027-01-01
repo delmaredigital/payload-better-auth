@@ -271,23 +271,63 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
 })
 
 describe('sites that differ', () => {
-  it('accepts a signed-in key manager when customSession hides the session token', async () => {
+  it.each([undefined, '[redacted]', ''])('accepts cookie and bearer sign-ins when customSession projects token as %j', async projectedToken => {
     const stored = new Map<string, string>()
     const site = await startSite('serial', {
-      plugins: [bearer(), customSession(async ({ user, session: { token, ...visible } }) => ({ user, session: visible }))],
+      apiKeyConfigs: {},
+      plugins: [bearer(), customSession(async ({ user, session: { token, ...visible } }) => ({
+        user, session: projectedToken === undefined ? visible : { ...visible, token: projectedToken },
+      }))],
       secondaryStorage: { get: key => stored.get(key) ?? null, set: (key, value) => { stored.set(key, value) }, delete: key => { stored.delete(key) } },
     })
     try {
       const manager = site.browser()
       await manager.signUp('manager')
-      const session = (await manager.fetch('/auth/get-session')).json.session
-      expect(session.id).toBeTruthy()
-      expect(session).not.toHaveProperty('token')
-      expect((await manager.fetch('/auth/api-key/create', { body: { name: 'reader' } })).status).toBe(200)
       const login = await site.browser().fetch('/auth/sign-in/email', { body: { email: 'manager@example.test', password: PASSWORD } })
       const token = login.headers.get('set-auth-token')
       expect(token).toBeTruthy()
-      expect((await site.browser().fetch('/auth/api-key/list', { headers: { authorization: 'Bearer ' + token } })).status).toBe(200)
+      const bearerHeaders = { authorization: 'Bearer ' + token }
+      for (const [browser, headers] of [[manager, undefined], [site.browser(), bearerHeaders]] as const) {
+        const session = (await browser.fetch('/auth/get-session', { headers })).json.session
+        expect(session.id).toBeTruthy()
+        expect(session.token).toBe(projectedToken)
+        expect((await browser.fetch('/auth/api-key/list', { headers })).status).toBe(200)
+        expect((await browser.fetch('/auth/api-key/create', { headers, body: { name: 'reader' } })).status).toBe(200)
+      }
+    } finally { await site.payload.destroy() }
+  })
+
+  it.each([undefined, 'generated'] as const)('keeps key records intact when management lacks a matching sign-in (oneCall=%s)', async oneCall => {
+    let projectDifferentID = false
+    const site = await startSite('serial', {
+      oneCall,
+      apiKeyConfigs: { enableSessionForAPIKeys: true, customAPIKeyGetter: ctx => ctx.headers?.get('x-site-key') ?? null },
+      plugins: [customSession(async ({ user, session }) => ({ user, session: projectDifferentID ? { ...session, id: 'public-id' } : session }))],
+    })
+    try {
+      const manager = site.browser()
+      await manager.signUp('manager')
+      const permissions = { notes: ['read'] }
+      const made = await manager.fetch('/auth/api-key/create', { body: { name: 'reader', permissions } })
+      expect(made.status).toBe(200)
+      const keyHeaders = { 'x-site-key': made.json.key }
+      const caller = site.browser()
+      expect((await caller.fetch('/auth/get-session', { headers: keyHeaders })).json.user.email).toBe('manager@example.test')
+
+      const records = async () => (await site.payload.find({ collection: 'apikeys', overrideAccess: true })).docs
+        .map(({ id, name, permissions }) => ({ id, name, permissions }))
+      const before = await records()
+      const keyId = String(made.json.id)
+      projectDifferentID = true
+      for (const [browser, headers] of [[caller, keyHeaders], [manager, undefined]] as const) {
+        for (const [operation, body] of [
+          ['create', { name: 'another reader', permissions }], ['update', { keyId, name: 'changed' }], ['delete', { keyId }],
+        ] as const) {
+          const res = await browser.fetch('/auth/api-key/' + operation, { headers, body })
+          expect([401, 403], operation).toContain(res.status)
+          expect(await records()).toEqual(before)
+        }
+      }
     } finally { await site.payload.destroy() }
   })
 

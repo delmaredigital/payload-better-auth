@@ -48,7 +48,7 @@ async function setup(getSession: ReturnType<typeof vi.fn>, admin?: Parameters<ty
     findByID: vi.fn(async () => ({ id: 'u1', role: 'admin' })),
   } as Record<string, unknown>
   await config.onInit?.(payload as never)
-  return { config, payload, createApiKey, handler, context }
+  return { config, payload, createApiKey, handler }
 }
 
 function authEndpoint(config: Config, method: Endpoint['method']): Endpoint {
@@ -85,15 +85,13 @@ describe('api-key endpoint guard — session reads are refresh-free', () => {
     errorSpy.mockRestore()
   })
 
-  it.each(['create', 'update', 'delete', 'list'])('requires a stored sign-in session for %s', async op => {
+  it('rejects a key session returned by the list guard without authenticating the key again', async () => {
     const getSession = vi.fn(async () => ({ user: { id: 'u1' }, session: { id: 'k1', token: 'synthetic-key-token' } }))
     const site = await setup(getSession, undefined, [apiKey({
       enableSessionForAPIKeys: true,
       customAPIKeyGetter: ctx => ctx.request && ctx.path === '/get-session' ? ctx.headers?.get('x-site-key') ?? null : null,
     })])
-    vi.spyOn(site.context.internalAdapter, 'findSession').mockResolvedValue(null)
-    const method = op === 'list' ? 'get' : 'post'
-    const response = await authEndpoint(site.config, method).handler(request(site.payload, method.toUpperCase(), '/api/auth/api-key/' + op, {}))
+    const response = await authEndpoint(site.config, 'get').handler(request(site.payload, 'GET', '/api/auth/api-key/list'))
     expect(response.status).toBe(403)
     expect((await response.json()).message).toBe('Forbidden: API keys cannot be used here. Sign in instead.')
     expect(getSession).toHaveBeenCalledTimes(1)

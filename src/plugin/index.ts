@@ -433,8 +433,8 @@ function apiKeyRolePolicy(admin?: BetterAuthPluginAdminOptions) {
   }
 }
 
-// A customSession response may hide the token. Read the built-in session using only the
-// site's cookie and bearer authentication, so API-key hooks cannot spend a use or supply the proof.
+// Confirm the sign-in from cookie or bearer credentials, independently of customSession's
+// public response. API-key hooks must neither supply this proof nor spend another use.
 function readSignIn(context: Awaited<Auth['$context']>, headers: Headers, query: { disableCookieCache: boolean; disableRefresh: boolean }) {
   const options = { ...context.options, hooks: undefined, plugins: context.options.plugins?.filter(p => p.id === 'bearer') }
   return getEndpoints({ ...context, options }, {}).api.getSession({ headers, query })
@@ -598,16 +598,10 @@ function createAuthEndpointHandler(policy: ReturnType<typeof apiKeyRolePolicy>):
           return refuse(401, 'Unauthorized')
         }
 
-        // Key-backed sessions look like sign-ins, but their token has no sign-in session in the store.
-        // Reading the store also works with secondary storage and never consumes another key use.
         if (viaApiKey !== undefined) {
-          const token = session.session?.token
-          const context = await auth.$context
-          const stored = typeof token === 'string'
-            ? await context.internalAdapter.findSession(token)
-            : await readSignIn(context, headers, query)
-          if (!stored || String(stored.user.id) !== String(session.user.id) ||
-              (session.session?.id != null && String(stored.session.id) !== String(session.session.id))) {
+          const signIn = await readSignIn(await auth.$context, headers, query)
+          if (!signIn || String(signIn.user.id) !== String(session.user.id) ||
+              (signIn.session?.id != null && session.session?.id != null && String(signIn.session.id) !== String(session.session.id))) {
             return refuse(403, 'Forbidden: API keys cannot be used here. Sign in instead.')
           }
         }
