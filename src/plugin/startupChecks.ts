@@ -23,13 +23,17 @@ const madeUpIDs = ({ db }: BasePayload) => db.defaultIDType === 'number'
   : ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
 
 /** Someone who doesn't exist, with this role in whichever shape the site stores roles. */
-function madeUpUser(payload: BasePayload, { flattenedFields, slug }: SanitizedCollectionConfig, role?: string) {
+function madeUpUser(payload: BasePayload, { auth, flattenedFields, slug }: SanitizedCollectionConfig, role?: string) {
   const roleField = getRoleField(payload.config)
   const field = flattenedFields.find(({ name }) => name === roleField) as
     { access?: { update?: Rule }; defaultValue?: unknown; hasMany?: boolean } | undefined
   const value = role ?? (typeof field?.defaultValue === 'string' ? field.defaultValue : 'user')
-  const user = { id: madeUpIDs(payload)[0], collection: slug, email: 'someone@example.invalid', [roleField]: field?.hasMany ? [value] : value }
-  return { field, roleField, user }
+  const canHaveRole = Boolean(field || auth?.strategies?.length)
+  const user = {
+    id: madeUpIDs(payload)[0], collection: slug, email: 'someone@example.invalid',
+    ...(canHaveRole && { [roleField]: field?.hasMany ? [value] : value }),
+  }
+  return { canHaveRole, field, roleField, user }
 }
 
 /**
@@ -41,11 +45,77 @@ function madeUpUser(payload: BasePayload, { flattenedFields, slug }: SanitizedCo
  * hooks, and a rule that fails for the made-up user isn't judged.
  */
 export async function warnAboutOpenRules(payload: BasePayload, auth?: unknown): Promise<void> {
+  warnAboutRoleInput(payload, auth)
   await warnAboutOpenUsers(payload)
   await warnAboutOpenTokens(payload, auth)
 }
 
+function warnAboutRoleInput(payload: BasePayload, auth: unknown): void {
+  const options = (auth as { options?: Parameters<typeof getAuthTables>[0] } | undefined)?.options
+  if (!options) return
+
+  const roleField = getRoleField(payload.config)
+  for (const [key, field] of Object.entries(getAuthTables(options).user.fields)) {
+    if ((field.fieldName ?? key) !== roleField || field.input === false) continue
+    console.warn(
+      `\n⚠️  [payload-better-auth] SECURITY: Better Auth accepts client input for the user role field "${roleField}".\n` +
+      '   Signed-in users can change their own role and make themselves administrators.\n' +
+      `   Set \`input: false\` on \`user.additionalFields.${key}\` in your Better Auth options.\n` +
+      '   Then check who has the admin role.\n'
+    )
+  }
+}
+
 const signsInWithBetterAuth = ({ auth }: SanitizedCollectionConfig) => auth?.strategies?.some(({ name }) => name === 'better-auth')
+
+// A predicate can grant access to the colliding ID without granting blanket access.
+// Only report constraints that demonstrably match the synthetic record.
+function admits(result: unknown, record: Record<string, unknown>): boolean {
+  if (result === true) return true
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return false
+  return Object.entries(result).every(([key, condition]) => {
+    if (key === 'and' && Array.isArray(condition)) return condition.every(part => admits(part, record))
+    if (key === 'or' && Array.isArray(condition)) return condition.some(part => admits(part, record))
+    return Object.hasOwn(record, key) && condition != null && typeof condition === 'object' &&
+      Object.keys(condition).length === 1 && 'equals' in condition && condition.equals === record[key]
+  })
+}
+
+async function warnAboutOtherAuthCollections(payload: BasePayload, target: SanitizedCollectionConfig) {
+  const [id] = madeUpIDs(payload)
+  const { access, slug } = target
+  for (const source of payload.config.collections.filter(c => c.auth && c.slug !== slug)) {
+    const { canHaveRole, user } = madeUpUser(payload, source)
+    const people = [user]
+    if (canHaveRole) people.push(madeUpUser(payload, source, 'admin').user)
+    const open: string[] = []
+    // Payload checks the admin user's collection before it asks access.admin.
+    for (const operation of ['read', 'create', 'update', 'delete', 'readVersions'] as const) {
+      if (operation === 'readVersions' && !target.versions) continue
+      const record = operation === 'readVersions' ? { id, parent: id } : { id }
+      const args = {
+        ...(operation !== 'create' && { id }),
+        ...((operation === 'create' || operation === 'update') && { data: { name: 'Someone' } }),
+      }
+      if (operation === 'create' && await ask(payload, access.create, null, args) === true) continue
+      for (const person of people) {
+        const byID = await ask(payload, access[operation], person, args)
+        const list = (operation === 'read' || operation === 'readVersions') && !admits(byID, record)
+          ? await ask(payload, access[operation], person, { ...args, id: undefined }) : false
+        if (admits(byID, record) || admits(list, record)) {
+          open.push(operation)
+          break
+        }
+      }
+    }
+    if (open.length) {
+      console.warn(
+        `[payload-better-auth] SECURITY: rules on "${slug}" allow someone signed in to "${source.slug}" to use: ${open.join(', ')}. ` +
+        `Pass userSlug: '${slug}' to the role and self-access helpers, or check req.user.collection in your own rules.`
+      )
+    }
+  }
+}
 
 /**
  * Payload opens an operation without a rule to every signed-in user. On the users
@@ -76,13 +146,24 @@ async function warnAboutOpenUsers(payload: BasePayload): Promise<void> {
       problems.push('`access.create` lets any signed-in user add users.')
     }
 
+    if (collection.versions) {
+      // A version can have the member's ID while its parent is somebody else.
+      const list = await ask(payload, access.readVersions, member, {})
+      const byID = await ask(payload, access.readVersions, member, { id: other })
+      const colliding = await ask(payload, access.readVersions, member, { id: self })
+      const version = { id: self, parent: other }
+      if (admits(list, version) || admits(colliding, version) || admits(byID, { id: other, parent: other })) {
+        problems.push(`access.readVersions lets a member read other users' versions. Set readVersions: isAdmin({ userSlug: '${slug}' }).`)
+      }
+    }
+    await warnAboutOtherAuthCollections(payload, collection)
     if (problems.length === 0) continue
     console.warn(
       `\n⚠️  [payload-better-auth] SECURITY: the "${slug}" collection is open to every signed-in user.\n` +
       problems.map((problem) => `   ${problem}\n`).join('') +
       '\n   A missing rule lets every signed-in user in. Fix, on that collection:\n' +
       "       import { canUpdateOwnFields, isAdmin } from '@delmaredigital/payload-better-auth'\n" +
-      "       access: { create: isAdmin(), update: canUpdateOwnFields({ allowedFields: ['name'] }), delete: isAdmin(), ... }\n" +
+      `       access: { create: isAdmin({ userSlug: '${slug}' }), update: canUpdateOwnFields({ userSlug: '${slug}' }), delete: isAdmin({ userSlug: '${slug}' }), ... }\n` +
       '   Then check who has the admin role. Sign-up through Better Auth keeps working.\n'
     )
   }

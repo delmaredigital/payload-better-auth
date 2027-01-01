@@ -44,6 +44,8 @@ export type TokenOptIn = {
 }
 
 export type RoleCheckConfig = TokenOptIn & {
+  /** Only accept users authenticated by this collection. Unset accepts any auth collection. */
+  userSlug?: string
   /**
    * Roles considered admin roles.
    * @default ['admin']
@@ -58,7 +60,7 @@ export type RoleCheckConfig = TokenOptIn & {
 }
 
 /** Options for the helpers that take their roles as the first argument. */
-export type RoleAccessOptions = TokenOptIn & Pick<RoleCheckConfig, 'roleField'>
+export type RoleAccessOptions = TokenOptIn & Pick<RoleCheckConfig, 'roleField' | 'userSlug'>
 
 export type SelfAccessConfig = RoleCheckConfig & {
   /**
@@ -71,14 +73,10 @@ export type SelfAccessConfig = RoleCheckConfig & {
 export type FieldUpdateConfig = SelfAccessConfig & {
   /**
    * Fields the user is allowed to update on their own record.
-   * Password is handled specially and requires currentPassword.
+   * Password changes go through Better Auth.
    * @default ['name']
    */
   allowedFields?: string[]
-  /**
-   * The user collection slug for password verification.
-   */
-  userSlug?: string
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -119,8 +117,8 @@ function roleOptions(options: string | RoleAccessOptions | undefined): RoleAcces
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** The user a rule may rely on: nobody, for an API key or token the rule didn't allow. */
-function trustedUser<T extends object>(user: T | null | undefined, { allowTokens = false }: TokenOptIn): T | null {
-  if (!user) return null
+function trustedUser<T extends object>(user: T | null | undefined, { allowTokens = false, userSlug }: RoleAccessOptions): T | null {
+  if (!user || (userSlug !== undefined && Reflect.get(user, 'collection') !== userSlug)) return null
   if (isSessionUser(user)) return user
   if (allowTokens === true) return isProbe(user) ? null : user
   if (!allowTokens) return null
@@ -165,7 +163,7 @@ export function normalizeRoles(role: unknown): string[] {
  *
  * @param user - The user object
  * @param roles - Roles to check for
- * @param options - User property holding the role(s) (default: `'role'`), or `{ roleField, allowTokens }`.
+ * @param options - User property holding the role(s) (default: `'role'`), or `{ roleField, userSlug, allowTokens }`.
  *   An API key or OAuth token has no roles here unless `allowTokens` is set.
  * @returns True if user has at least one matching role
  *
@@ -191,7 +189,7 @@ export function hasAnyRole(
  *
  * @param user - The user object
  * @param roles - Roles to check for
- * @param options - User property holding the role(s) (default: `'role'`), or `{ roleField, allowTokens }`.
+ * @param options - User property holding the role(s) (default: `'role'`), or `{ roleField, userSlug, allowTokens }`.
  *   An API key or OAuth token has no roles here unless `allowTokens` is set.
  * @returns True if user has all matching roles
  *
@@ -215,9 +213,9 @@ export function hasAllRoles(
 /** The user's roles under `roleField`, normalized; empty when absent, or when a key or token stands in for the user. */
 function readUserRoles(
   user: object | null | undefined,
-  { roleField = DEFAULT_ROLE_FIELD, allowTokens }: RoleAccessOptions
+  { roleField = DEFAULT_ROLE_FIELD, ...options }: RoleAccessOptions
 ): string[] {
-  const trusted = trustedUser(user, { allowTokens })
+  const trusted = trustedUser(user, options)
   return trusted ? normalizeRoles((trusted as Record<string, unknown>)[roleField]) : []
 }
 
@@ -236,10 +234,10 @@ function readUserRoles(
 export function hasAdminRoles(
   config: RoleCheckConfig = {}
 ): (args: { req: PayloadRequest }) => boolean {
-  const { adminRoles = ['admin'], roleField, allowTokens } = config
+  const { adminRoles = ['admin'], roleField, allowTokens, userSlug } = config
 
   return ({ req }) => {
-    return hasAnyRole(req.user, adminRoles, { roleField: roleFieldFor(req, roleField), allowTokens })
+    return hasAnyRole(req.user, adminRoles, { roleField: roleFieldFor(req, roleField), allowTokens, userSlug })
   }
 }
 
@@ -339,7 +337,7 @@ export function isAdminOrSelf(config: SelfAccessConfig = {}): Access {
  * on their own profile while preventing them from changing sensitive fields
  * like role.
  *
- * Password changes require `currentPassword` to be provided and validated.
+ * Password changes go through Better Auth. By default any auth collection can match.
  *
  * @param config - Configuration with admin roles, allowed fields, and user slug
  * @returns Payload access function
@@ -359,11 +357,8 @@ export function canUpdateOwnFields(config: FieldUpdateConfig = {}): Access {
   const {
     allowedFields = ['name'],
     idField = 'id',
-    userSlug = 'users',
   } = config
   const checkAdmin = hasAdminRoles(config)
-
-  void userSlug // retained for backward-compatible config shape; no longer used
 
   return async ({ req, id, data }) => {
     // Admins can update everything
@@ -444,7 +439,7 @@ export function isAuthenticatedField(options: TokenOptIn = {}): FieldAccess {
  *
  * @param roles - Roles that have access
  * @param options - User property holding the role(s) (defaults to the configured
- *   `roleField`, then `'role'`), or `{ roleField, allowTokens }`.
+ *   `roleField`, then `'role'`), or `{ roleField, userSlug, allowTokens }`.
  * @returns Payload access function
  *
  * @example
@@ -456,10 +451,10 @@ export function isAuthenticatedField(options: TokenOptIn = {}): FieldAccess {
  * ```
  */
 export function hasRole(roles: string[], options?: string | RoleAccessOptions): Access {
-  const { roleField, allowTokens } = roleOptions(options)
+  const { roleField, allowTokens, userSlug } = roleOptions(options)
 
   return ({ req }) => {
-    return hasAnyRole(req.user, roles, { roleField: roleFieldFor(req, roleField), allowTokens })
+    return hasAnyRole(req.user, roles, { roleField: roleFieldFor(req, roleField), allowTokens, userSlug })
   }
 }
 
@@ -468,14 +463,14 @@ export function hasRole(roles: string[], options?: string | RoleAccessOptions): 
  *
  * @param roles - Roles that have access
  * @param options - User property holding the role(s) (defaults to the configured
- *   `roleField`, then `'role'`), or `{ roleField, allowTokens }`.
+ *   `roleField`, then `'role'`), or `{ roleField, userSlug, allowTokens }`.
  * @returns Payload field access function
  */
 export function hasRoleField(roles: string[], options?: string | RoleAccessOptions): FieldAccess {
-  const { roleField, allowTokens } = roleOptions(options)
+  const { roleField, allowTokens, userSlug } = roleOptions(options)
 
   return ({ req }) => {
-    return hasAnyRole(req.user, roles, { roleField: roleFieldFor(req, roleField), allowTokens })
+    return hasAnyRole(req.user, roles, { roleField: roleFieldFor(req, roleField), allowTokens, userSlug })
   }
 }
 
@@ -484,7 +479,7 @@ export function hasRoleField(roles: string[], options?: string | RoleAccessOptio
  *
  * @param roles - All roles required for access
  * @param options - User property holding the role(s) (defaults to the configured
- *   `roleField`, then `'role'`), or `{ roleField, allowTokens }`.
+ *   `roleField`, then `'role'`), or `{ roleField, userSlug, allowTokens }`.
  * @returns Payload access function
  *
  * @example
@@ -495,9 +490,9 @@ export function hasRoleField(roles: string[], options?: string | RoleAccessOptio
  * ```
  */
 export function requireAllRoles(roles: string[], options?: string | RoleAccessOptions): Access {
-  const { roleField, allowTokens } = roleOptions(options)
+  const { roleField, allowTokens, userSlug } = roleOptions(options)
 
   return ({ req }) => {
-    return hasAllRoles(req.user, roles, { roleField: roleFieldFor(req, roleField), allowTokens })
+    return hasAllRoles(req.user, roles, { roleField: roleFieldFor(req, roleField), allowTokens, userSlug })
   }
 }

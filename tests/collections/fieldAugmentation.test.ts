@@ -88,3 +88,17 @@ it('omits the Better Auth default when a field becomes a Payload relationship', 
   expect(owner).not.toHaveProperty('defaultValue')
   expect(collection.fields).toContainEqual(expect.objectContaining({ name: 'label', defaultValue: makeLabel }))
 })
+
+it('scopes updates to an added input-disabled user field to the collection being augmented', () => {
+  const staff = augmentCollectionWithMissingFields({ slug: 'staff', fields: [] }, {
+    modelName: 'staff', fields: { credits: { type: 'number', input: false } },
+  }, true, 'user')
+  const field = staff.fields.find(field => field.type === 'number' && field.name === 'credits')
+  const mayUpdate = (collection?: string) => {
+    const update = field?.type === 'number' && field.access?.update
+    return update ? update({ req: { user: { id: 1, collection } } } as never) : true
+  }
+  expect(mayUpdate('customers')).toBe(false)
+  expect(mayUpdate('staff')).toBe(true)
+  expect(mayUpdate()).toBe(true)
+})

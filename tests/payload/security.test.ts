@@ -7,7 +7,7 @@ import { admin as adminPlugin, jwt } from 'better-auth/plugins'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { CollectionBeforeDeleteHook, Plugin } from 'payload'
 import {
-  allowSessionOrPermission, createSessionHelpers, getServerSession, getServerUser, isAdmin, isAdminOrSelf, requireApiKey, requirePermission,
+  allowSessionOrPermission, canUpdateOwnFields, createSessionHelpers, getServerSession, getServerUser, isAdmin, isAdminOrSelf, requireApiKey, requirePermission,
 } from '../../src/index.js'
 import { createPasskeyDevice } from './passkeyDevice.js'
 import { ORIGIN, PASSWORD, startSite, totpCode, type Browser, type IDType } from './site.js'
@@ -139,6 +139,13 @@ describe.each(['serial', 'uuid'] as IDType[])('with %s ids', (idType) => {
     })
   })
 
+  it('protects the stored role from profile updates when input is false', async () => {
+    const result = await admin.fetch('/auth/update-user', { body: { role: 'user' } })
+    expect(result.status).toBe(400)
+    const stored = await site.payload.findByID({ collection: 'users', id: adminUser.id, overrideAccess: true })
+    expect(stored.role).toBe('admin')
+  })
+
   describe('a member', () => {
     const patch = (browser: Browser, id: string, body: object) => browser.fetch(`/users/${id}`, { method: 'PATCH', body })
 
@@ -252,6 +259,122 @@ describe('sites that differ', () => {
     return site
   }
   afterAll(() => Promise.all(sites.map((site) => site.payload.destroy())))
+
+  describe('Local API with an administrator document read from users', () => {
+    let site: Site
+    let adminDoc: { id: number | string; role: string }
+
+    beforeAll(async () => {
+      site = await start('serial', {
+        additionalFields: { credits: { type: 'number', input: false } },
+        latePlugins: [config => {
+          const users = config.collections!.find(collection => collection.slug === 'users')!
+          const role = users.fields.find(field => field.type === 'select' && field.name === 'role')
+          if (role?.type === 'select') role.options.push('editor')
+          // The Local API fills in collection before hooks run. A site can supply its own stored user here.
+          for (const collection of config.collections!.filter(c => ['users', 'sessions'].includes(c.slug))) {
+            collection.hooks ??= {}
+            collection.hooks.beforeOperation ??= []
+            collection.hooks.beforeOperation.push(({ req }) => {
+              if (adminDoc && req.payloadAPI === 'local' && req.user?.collection === 'users' && req.user.id === adminDoc.id) req.user = adminDoc
+            })
+          }
+          return config
+        }],
+      })
+      const { id } = await site.browser().signUp('admin')
+      const doc = await site.payload.db.findOne({ collection: 'users', where: { id: { equals: id } }, select: { role: true } })
+      expect(doc).toMatchObject({ role: 'admin' })
+      expect(doc).not.toHaveProperty('collection')
+      adminDoc = doc!
+    })
+
+    it('preserves the role assigned by the administrator on create', async () => {
+      const created = await site.payload.create({
+        collection: 'users', data: { email: 'editor@example.test', name: 'Editor', emailVerified: true, role: 'editor' },
+        user: adminDoc, overrideAccess: false,
+      })
+      expect(created.role).toBe('editor')
+    })
+
+    it('lets the administrator read generated sessions', async () => {
+      const sessions = await site.payload.find({ collection: 'sessions', user: adminDoc, overrideAccess: false })
+      expect(sessions.totalDocs).toBe(1)
+    })
+
+    it('lets the administrator update a protected additional field on their own record', async () => {
+      const updated = await site.payload.update({
+        collection: 'users', id: adminDoc.id, data: { credits: 5 }, user: adminDoc, overrideAccess: false,
+      })
+      expect(updated.credits).toBe(5)
+    })
+  })
+
+  it('scopes role and self access to users while preserving public organization reads', async () => {
+    const scope = { userSlug: 'users' }
+    const site = await start('serial', {
+      usersAccess: { read: isAdminOrSelf(scope), update: canUpdateOwnFields(scope), create: isAdmin(scope), delete: isAdmin(scope) },
+      collections: {
+        customizeCollection: (model, collection) => {
+          if (model === 'organization') return { ...collection, versions: true, access: { read: () => true } }
+          if (model === 'session') return { ...collection, versions: true }
+          return collection
+        },
+      },
+      latePlugins: [config => ({ ...config, collections: [...config.collections!, {
+        slug: 'customers', auth: true,
+        access: { read: ({ req }) => req.user?.collection === 'customers' && { id: { equals: req.user.id } } },
+        fields: [{ name: 'role', type: 'text' }],
+      }] })],
+    })
+    const staff = site.browser()
+    const first = await staff.signUp('first')
+    const visitor = site.browser()
+    expect((await visitor.fetch('/organizations')).status).toBe(200)
+    expect((await visitor.fetch('/organizations/versions')).status).toBe(403)
+    expect((await visitor.fetch('/sessions')).status).toBe(403)
+    const email = 'customer@example.test'
+    const customer = await site.payload.create({ collection: 'customers', overrideAccess: true, data: { email, password: PASSWORD, role: 'admin' } })
+    expect(String(customer.id)).toBe(String(first.id))
+    const signedIn = site.browser()
+    expect((await signedIn.fetch('/customers/login', { body: { email, password: PASSWORD } })).status).toBe(200)
+    expect((await signedIn.fetch('/customers/me?depth=0')).json.user.collection).toBe('customers')
+    for (const path of ['/users', `/users/${first.id}`, '/sessions', '/sessions/versions', '/organizations', '/organizations/versions']) {
+      expect((await signedIn.fetch(path)).status, path).toBe(403)
+      expect((await staff.fetch(path)).status, path).toBe(200)
+    }
+    expect((await signedIn.fetch(`/users/${first.id}`, { method: 'PATCH', body: { name: 'first' } })).status).toBe(403)
+
+    const member = site.browser()
+    await member.signUp('member')
+    const body = { name: 'Club', slug: 'club' }
+    expect((await signedIn.fetch('/organizations', { body })).status).toBe(403)
+    const created = await member.fetch('/organizations', { body })
+    expect(created.status).toBe(201)
+    const path = `/organizations/${created.json.doc.id}`
+    const update = { method: 'PATCH', body: { name: 'New club' } }
+    expect((await signedIn.fetch(path, update)).status).toBe(403)
+    expect((await member.fetch(path, update)).json.doc.name).toBe('New club')
+    expect((await member.fetch('/organizations/versions')).status).toBe(200)
+    expect((await signedIn.fetch(path, { method: 'DELETE' })).status).toBe(403)
+    expect((await member.fetch(path, { method: 'DELETE' })).status).toBe(200)
+  })
+
+  it('warns at startup and keeps serving profiles when the role accepts input', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const site = await start('serial', { additionalFields: { role: { type: 'string', defaultValue: 'user' } } })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('user.additionalFields.role'))
+      await site.browser().signUp('first')
+      const member = site.browser()
+      const { id } = await member.signUp('member')
+      const profile = { name: 'Updated name', role: 'user' }
+      expect((await member.fetch('/auth/update-user', { body: profile })).status).toBe(200)
+      expect(await site.payload.findByID({ collection: 'users', id, overrideAccess: true })).toMatchObject(profile)
+    } finally {
+      warn.mockRestore()
+    }
+  })
 
   it.each([
     ['generated', 'twoFactorEnabled'],

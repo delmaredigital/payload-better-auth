@@ -90,7 +90,7 @@ describe('collections firstUserAdmin before (H1)', () => {
   })
 
   it('HONORS a role when an authenticated admin performs the create', async () => {
-    const { req } = makeReq({ count: 1, user: { id: 1, role: 'admin' } })
+    const { req } = makeReq({ count: 1, user: { id: 1, role: 'admin', collection: 'users' } })
     const data = await before({ data: { email: 'c@x.com', role: 'editor' }, operation: 'create', req, context: {} } as unknown as Args)
     expect((data as Record<string, unknown>).role).toBe('editor')
   })
@@ -152,7 +152,7 @@ describe('collections firstUserAdmin after (H2 race convergence)', () => {
     admins.push({ id: 1, role: (first as Record<string, string>).role })
     await after({ doc: admins[0], operation: 'create', req, context: req.context } as never)
 
-    req.user = { id: 1, role: 'admin' }
+    req.user = { id: 1, role: 'admin', collection: 'users' }
     count.mockImplementation(async ({ req: callReq }) => {
       localCall(callReq)
       return { totalDocs: admins.length }

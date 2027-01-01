@@ -5,6 +5,7 @@
  */
 
 import type {
+  Access,
   Config,
   CollectionConfig,
   Field,
@@ -47,8 +48,9 @@ export type BetterAuthCollectionsOptions = {
   /**
    * Custom access control for generated collections.
    * By default, only admins can read/delete, and create/update are disabled.
-   * An operation you leave out is for administrators. API keys and OAuth tokens are
-   * refused whatever the rules say; `customizeCollection` has the last word.
+   * An operation you leave out is for administrators. API keys and OAuth tokens
+   * are refused by these defaults. A site can replace them in customizeCollection.
+   * Signed-in users must belong to the Better Auth users collection.
    */
   access?: CollectionConfig['access']
 
@@ -331,7 +333,7 @@ export function createFirstUserAdminHooks(
 
     // Honor an incoming role only for an authenticated admin; otherwise force
     // the default. Applied in both the success and error branches (fail closed).
-    const byAdmin = hasAnyRole(req?.user, [adminRole], roleField)
+    const byAdmin = matchesUserCollection(req.user, usersSlug) && hasAnyRole(req.user, [adminRole], roleField)
     const resolvedRole = byAdmin ? (data[roleField] ?? defaultRole) : defaultRole
     const inTransaction = Boolean(req.transactionID)
 
@@ -639,7 +641,7 @@ function generateCollection(
       group: adminGroup,
       description: `Auto-generated from Better Auth schema (${modelKey})`,
     },
-    access: refuseTokens(customAccess ? withDefaults(customAccess) : defaultAccess),
+    access: restrictAccess(customAccess ? withDefaults(customAccess, isAdmin()) : defaultAccess, isSessionUser),
     fields,
     ...(indexes.length > 0 && { indexes }),
     timestamps: true,
@@ -655,23 +657,24 @@ function generateCollection(
 
 type CollectionAccess = NonNullable<CollectionConfig['access']>
 
-/**
- * Payload opens an operation without a rule to every signed-in user, which these
- * collections can't afford. A site with rules of its own keeps what its administrators
- * could do there.
- */
-function withDefaults(access: CollectionAccess): CollectionAccess {
+function withDefaults(access: CollectionAccess, fallback: Access): CollectionAccess {
   const given = Object.entries(access).filter(([, rule]) => rule !== undefined)
-  return { read: isAdmin(), create: isAdmin(), update: isAdmin(), delete: isAdmin(), ...Object.fromEntries(given) }
+  return { read: fallback, create: fallback, update: fallback, delete: fallback, ...Object.fromEntries(given) }
 }
 
-/** No API key or OAuth token reads or changes sessions, accounts or keys, whoever owns it and whatever its scopes name. */
-function refuseTokens(access: CollectionAccess): CollectionAccess {
+const signedIn: Access = ({ req }) => Boolean(req.user)
+
+// Server-supplied documents can lack the collection attached by HTTP authentication.
+function matchesUserCollection(user: PayloadRequest['user'], slug: string): boolean {
+  return !user?.collection || user.collection === slug
+}
+
+function restrictAccess(access: CollectionAccess, accepts: (user: PayloadRequest['user']) => boolean): CollectionAccess {
   type Rule = (args: { req: PayloadRequest }) => unknown
   return Object.fromEntries(
     Object.entries(access as Record<string, Rule>).map(([operation, rule]) => [
       operation,
-      (args: { req: PayloadRequest }) => (args.req.user && !isSessionUser(args.req.user) ? false : rule(args)),
+      (args: { req: PayloadRequest }) => (!args.req.user || accepts(args.req.user)) && rule(args),
     ])
   )
 }
@@ -896,6 +899,9 @@ export function augmentCollectionWithMissingFields(
         ...(saveToJWT !== undefined && { saveToJWT }),
       }
 
+      if (modelKey === 'user' && fieldDef.input === false && !isTwoFactorFlag) {
+        field.access = { update: ({ req }: { req: PayloadRequest }) => matchesUserCollection(req.user, collection.slug) }
+      }
       if (fieldDef.required) field.required = true
       if (fieldDef.unique) {
         field.unique = true
@@ -1129,7 +1135,10 @@ export function betterAuthCollections(
         collection = customizeCollection(modelKey, collection)
       }
 
-      generatedCollections.push(collection)
+      // Scope even the operations the site left to Payload.
+      const rules = withDefaults(collection.access ?? {}, signedIn)
+      if (collection.versions && !rules.readVersions) rules.readVersions = signedIn
+      generatedCollections.push({ ...collection, access: restrictAccess(rules, user => matchesUserCollection(user, usersSlug)) })
     }
 
     // Merge: replace augmented collections, add new ones
