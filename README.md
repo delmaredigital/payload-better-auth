@@ -1,12 +1,13 @@
-# @delmaredigital/payload-better-auth
+# Better Auth for Payload
 
-**Bring Better Auth to Payload.**
+`@delmaredigital/payload-better-auth`
 
 Offer everything from email and password to passkeys and single sign-on, with one account for your site and admin panel.
 
 - **Choose how people sign in.** Email and password, Google and other social logins, single sign-on, passkeys, email links or email codes. Add two-factor for extra protection.
 - **Get a login page that matches your setup.** The Payload admin login shows the methods you enable, with separate settings for passkeys and social buttons. Screens for managing two-factor, passkeys and API keys are included.
-- **Build for teams and integrations.** Let people create organizations and invite members. Issue API keys with specific permissions, or let other apps sign in through yours.
+- **Let other apps connect.** Your site can be the "Sign in with…" for other apps. People approve what an app may do, and your Payload API holds it to that.
+- **Build for teams.** Let people create organizations and invite members, and issue API keys with specific permissions.
 - **Decide who can do what.** Write Payload access rules based on the signed-in user, their role or an API key's permissions.
 - **Keep your data in your own database.** Users and sessions live in Payload, on Postgres, SQLite or MongoDB. Add a Better Auth plugin, even one you wrote, and its collections are created for you.
 - **Use the [Better Auth](https://better-auth.com) you already know.** Same configuration, plugins, client and docs, so your coding agent can get to work without learning another API.
