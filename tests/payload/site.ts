@@ -23,6 +23,7 @@ import {
   isAdminOrSelf,
   payloadAdapter,
   payloadBetterAuth,
+  type PayloadWithAuth,
   requirePermission,
 } from '../../src/index.js'
 
@@ -118,6 +119,7 @@ export const quickStartAccess: CollectionConfig['access'] = {
 }
 
 type SiteOptions = {
+  directHandler?: boolean
   oneCall?: 'existing' | 'generated'
   adminOptions?: Parameters<typeof createBetterAuthPlugin>[0]['admin']
   usersVersions?: CollectionConfig['versions']
@@ -145,7 +147,7 @@ type SiteOptions = {
 }
 
 export async function startSite(idType: IDType, {
-  oneCall, adminOptions, usersVersions, usersAccess = quickStartAccess, usersHooks, collections, usersSlug, userModelName, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
+  directHandler, oneCall = directHandler ? 'existing' : undefined, adminOptions, usersVersions, usersAccess = quickStartAccess, usersHooks, collections, usersSlug, userModelName, plugins = [], latePlugins = [], additionalFields, apiKeyConfigs,
   authBasePath, disabledPaths, transactions, cookies, session, secondaryStorage, usersFields = [], trustedOrigins = [ORIGIN], disableOriginCheck, inferBaseURL,
 }: SiteOptions = {}) {
   const betterAuthOptions = {
@@ -183,7 +185,7 @@ export async function startSite(idType: IDType, {
     typescript: { autoGenerate: false },
     db: await database(idType, transactions),
     collections: [
-      ...(oneCall === 'generated' ? [] : oneCall === 'existing' ? [{ slug: userSlug, fields: usersFields, versions: usersVersions }] : [{
+      ...(oneCall === 'generated' ? [] : oneCall === 'existing' && !directHandler ? [{ slug: userSlug, fields: usersFields, versions: usersVersions }] : [{
         slug: userSlug,
         auth: { disableLocalStrategy: true, strategies: [betterAuthStrategy({ idType: idType === 'uuid' ? 'text' : 'number' })] },
         access: usersAccess,
@@ -193,7 +195,9 @@ export async function startSite(idType: IDType, {
           { name: 'emailVerified', type: 'checkbox', defaultValue: false },
           { name: 'name', type: 'text' },
           { name: 'image', type: 'text' },
-          { name: 'role', type: 'select', defaultValue: 'user', options: ['user', 'admin'] },
+          ...(!usersFields.some(f => 'name' in f && f.name === 'role') ? [
+            { name: 'role', type: 'select' as const, defaultValue: 'user', options: ['user', 'admin'] },
+          ] : []),
           ...usersFields,
         ],
       } satisfies CollectionConfig]),
@@ -213,7 +217,7 @@ export async function startSite(idType: IDType, {
       },
     ],
     plugins: [
-      ...(oneCall ? [payloadBetterAuth({ ...collections, authBasePath, admin: adminOptions, options: betterAuthOptions, auth: options => betterAuth(options) })] : [
+      ...(oneCall ? [payloadBetterAuth({ ...collections, autoRegisterEndpoints: !directHandler, authBasePath, admin: adminOptions, options: betterAuthOptions, auth: options => betterAuth(options) })] : [
         betterAuthCollections({ betterAuthOptions, skipCollections: ['user'], ...collections }),
         createBetterAuthPlugin({
           authBasePath,
@@ -231,6 +235,8 @@ export async function startSite(idType: IDType, {
   const payload = await getPayload({ config, key })
   return {
     payload,
-    browser: () => new Browser((request) => handleEndpoints({ config, request, payloadInstanceCacheKey: key })),
+    browser: () => new Browser((request) => directHandler && new URL(request.url).pathname.startsWith('/api/auth/')
+      ? (payload as PayloadWithAuth).betterAuth.handler(request)
+      : handleEndpoints({ config, request, payloadInstanceCacheKey: key })),
   }
 }

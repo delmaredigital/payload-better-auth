@@ -2,7 +2,7 @@ import type { Auth, BetterAuthOptions } from 'better-auth'
 import { getAuthTables } from 'better-auth/db'
 import type { BasePayload, CollectionConfig, Plugin } from 'payload'
 import {
-  betterAuthCollections, getExistingFieldNames, pluralize, resolveRoleField, restoreGeneratedAccess, scopeGeneratedAccess, warnAboutRestoredAccess,
+  collectionsForAdmin, getExistingFieldNames, pluralize, resolveRoleField, restoreGeneratedAccess, scopeGeneratedAccess, warnAboutRestoredAccess,
   type BetterAuthCollectionsOptions,
 } from '../adapter/collections.js'
 import { detectDbType, payloadAdapter, type PayloadAdapterConfig } from '../adapter/index.js'
@@ -12,7 +12,8 @@ import {
   betterAuthStrategy, createBetterAuthPlugin,
   type BetterAuthPluginOptions, type BetterAuthPluginAdminOptions,
 } from './index.js'
-import { payloadMajor, roleInputFixes } from './startupChecks.js'
+import { httpRules, apiKeyRolePolicy } from './httpRules.js'
+import { checkSchemaNames, payloadMajor, roleInputFixes } from './startupChecks.js'
 
 type Advanced = NonNullable<BetterAuthOptions['advanced']>
 type Configured<O extends BetterAuthOptions> = O & {
@@ -49,10 +50,9 @@ function checkRoleInput(options: BetterAuthOptions, fields: ReturnType<typeof ge
 function prepareUsers(
   existing: CollectionConfig | undefined,
   slug: string,
-  strategy: ReturnType<typeof betterAuthStrategy>,
   userFields: ReturnType<typeof getAuthTables>[string]['fields'],
   role: string,
-  defaultRole: string,
+  fallbackRole: string | undefined,
   adminRole: string,
   loginRoles: string[] | null,
   requireAllRoles?: boolean,
@@ -69,8 +69,7 @@ function prepareUsers(
     { name, type: 'text' },
     { name: userFields.image.fieldName ?? 'image', type: 'text' },
   ]
-  const roleInSchema = Object.entries(userFields).find(([key, f]) => (f.fieldName ?? key) === role)?.[1]
-  const selectRole = !existing && roleInSchema?.type === 'string'
+  const strategy = betterAuthStrategy({ idType: 'auto' })
   const strategies = siteAuth.strategies ?? []
   const defaults = scopeGeneratedAccess({
     read: isAdminOrSelf(roleCheck),
@@ -94,9 +93,9 @@ function prepareUsers(
       strategies: strategies.some(s => s.name === strategy.name) ? strategies : [...strategies, strategy],
     },
     access,
-    fields: selectRole ? [...fields, {
-      name: role, type: 'select', defaultValue: defaultRole,
-      options: [...new Set([defaultRole, adminRole, ...(loginRoles ?? [])])].map(value => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) })),
+    fields: fallbackRole !== undefined ? [...fields, {
+      name: role, type: 'select', defaultValue: fallbackRole,
+      options: [...new Set([fallbackRole, adminRole])].map(value => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) })),
     }] : fields,
   }
 }
@@ -157,12 +156,11 @@ export function payloadBetterAuth<const O extends BetterAuthOptions>({
       } },
     }
     const schema = siteOptions === options ? tables : getAuthTables(siteOptions)
-    const collect = betterAuthCollections({
+    const collect = collectionsForAdmin({
       ...collections, roleField: role, betterAuthOptions: siteOptions,
       ...(collections.firstUserAdmin !== false && { firstUserAdmin: { ...first, adminRole, ...(!existing && { defaultRole }) } }),
-    })
-    const strategy = betterAuthStrategy({ idType: 'auto' })
-    const users = prepareUsers(existing, usersSlug, strategy, schema.user.fields, role, defaultRole, adminRole, requiredRole === null ? null : loginRoles, admin?.login?.requireAllRoles)
+    }, adminRole)
+    const users = prepareUsers(existing, usersSlug, schema.user.fields, role, siteOptions === options ? undefined : defaultRole, adminRole, requiredRole === null ? null : loginRoles, admin?.login?.requireAllRoles)
     const filled = existing ? (['read', 'create', 'update', 'delete', 'admin', 'readVersions'] as const)
       .filter(op => !existing.access?.[op] && users.access?.[op]) : []
     const collected = await collect({
@@ -225,26 +223,17 @@ export function payloadBetterAuth<const O extends BetterAuthOptions>({
           console.warn(`[payloadBetterAuth] admin.user is "${adminUser}". To sign in to the admin panel with Better Auth, set admin.user to "${usersSlug}".`)
         }
         const generateId = generation(payload, options, adapter?.dbType)
+        const rules = httpRules(payload, apiKeyRolePolicy({ ...admin, login: { ...admin?.login, requiredRole } }))
         const configured = {
           ...siteOptions, basePath,
+          plugins: [...(siteOptions.plugins ?? []), rules],
           database: options.database ?? payloadAdapter({ payloadClient: payload, adapterConfig: adapter }),
           advanced: { ...options.advanced, database: { ...options.advanced?.database, ...(generateId !== undefined && { generateId }) } },
         }
         const instance = await auth(configured, payload)
-        // A factory can accidentally close over another options object. Its plugin tables
-        // must already exist when Payload finishes building the config.
-        if (instance.options !== configured) {
-          const runtimeTables = getAuthTables(instance.options)
-          for (const key of new Set([...Object.keys(schema), ...Object.keys(runtimeTables)])) {
-            const planned = schema[key]
-            const table = runtimeTables[key]
-            if (!planned || !table || planned.modelName !== table.modelName ||
-                Object.keys(planned.fields).length !== Object.keys(table.fields).length ||
-                Object.entries(table.fields).some(([key, field]) => !planned.fields[key] ||
-                  (field.fieldName ?? key) !== (planned.fields[key].fieldName ?? key))) {
-              throw new Error(`[payloadBetterAuth] The auth factory changed the schema for '${key}'. Declare its plugins in options.plugins and pass the supplied options to betterAuth().`)
-            }
-          }
+        if (instance.options !== configured) checkSchemaNames(schema, getAuthTables(instance.options))
+        if (!instance.options.plugins?.some(plugin => plugin === rules)) {
+          throw new Error('[payloadBetterAuth] Pass the supplied options.plugins to betterAuth() so the HTTP access rules are installed.')
         }
         const context = await instance.$context
         const effective = context?.options ?? instance.options

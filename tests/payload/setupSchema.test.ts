@@ -12,7 +12,7 @@ type Database = 'sqlite' | 'postgres'
 
 // An independent copy of the documented collection. On Payload 4 a site that
 // omits versions/authorship inherits the site's defaults and must keep them.
-function readmeUsers(idType: IDType, keepDefaults: boolean): CollectionConfig {
+function readmeUsers(idType: IDType, keepDefaults: boolean, augmentRole: boolean): CollectionConfig {
   return {
     slug: 'users',
     ...(!keepDefaults && { versions: false, authorship: false }),
@@ -23,7 +23,7 @@ function readmeUsers(idType: IDType, keepDefaults: boolean): CollectionConfig {
       { name: 'emailVerified', type: 'checkbox', defaultValue: false },
       { name: 'name', type: 'text' },
       { name: 'image', type: 'text' },
-      { name: 'role', type: 'select', defaultValue: 'user', options: [{ label: 'User', value: 'user' }, { label: 'Admin', value: 'admin' }] },
+      ...(augmentRole ? [] : [{ name: 'role', type: 'select' as const, defaultValue: 'user', options: [{ label: 'User', value: 'user' }, { label: 'Admin', value: 'admin' }] }]),
     ],
   }
 }
@@ -43,7 +43,9 @@ async function schema(setup: Setup, engine: Database, idType: IDType, full: bool
     db: engine === 'sqlite'
       ? sqliteAdapter({ client: { url: ':memory:' }, ...dbOptions })
       : postgresAdapter({ pool: {}, ...dbOptions }),
-    collections: setup === 'generated' ? [] : [readmeUsers(idType, keepDefaults)],
+    // In the full generated case the admin plugin declares role, so both generators augment it.
+    // The existing-collection comparison keeps the site's explicit select in both setups.
+    collections: setup === 'generated' ? [] : [readmeUsers(idType, keepDefaults, full && !keepDefaults)],
     plugins: setup === 'manual'
       ? [betterAuthCollections({ betterAuthOptions: options }), createBetterAuthPlugin({
           admin: { betterAuthOptions: options },

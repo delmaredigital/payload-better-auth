@@ -328,7 +328,7 @@ export function createFirstUserAdminHooks(
     roleField = 'role',
   } = options
 
-  const before: CollectionBeforeChangeHook = async ({ data, operation, req, context }) => {
+  const before: CollectionBeforeChangeHook = async ({ collection, data, operation, req, context }) => {
     if (operation !== 'create') {
       return data
     }
@@ -339,7 +339,10 @@ export function createFirstUserAdminHooks(
     // Honor an incoming role only for an authenticated admin; otherwise force
     // the default. Applied in both the success and error branches (fail closed).
     const byAdmin = matchesUserCollection(req.user, usersSlug) && hasAnyRole(req.user, [adminRole], roleField)
-    const resolvedRole = byAdmin ? (data[roleField] ?? defaultRole) : defaultRole
+    const field = collection?.flattenedFields.find(f => f.name === roleField)
+    const list = field?.type === 'json' || (field && 'hasMany' in field && field.hasMany)
+    const fallback = list ? [defaultRole] : defaultRole
+    const resolvedRole = byAdmin ? (data[roleField] ?? fallback) : fallback
     const inTransaction = Boolean(req.transactionID)
 
     const countUsers = async () =>
@@ -356,7 +359,7 @@ export function createFirstUserAdminHooks(
         if (req.context) req.context[FIRST_ADMIN_MARKER] = true
         return {
           ...data,
-          [roleField]: adminRole,
+          [roleField]: list ? [adminRole] : adminRole,
         }
       }
 
@@ -385,10 +388,12 @@ export function createFirstUserAdminHooks(
     const inTransaction = Boolean(req.transactionID)
 
     try {
-      const admins = await req.payload.find({
+      const list = Array.isArray(doc[roleField])
+      const users = await req.payload.find({
         collection: usersSlug,
-        where: { [roleField]: { equals: adminRole } },
-        limit: 100,
+        // JSON list membership has no portable Payload query. Only bootstrap creates get here.
+        ...(list ? { pagination: false, limit: 0, select: { [roleField]: true, createdAt: true } } :
+          { where: { [roleField]: { equals: adminRole } }, limit: 100 }),
         depth: 0,
         overrideAccess: true,
         req,
@@ -396,23 +401,25 @@ export function createFirstUserAdminHooks(
       // Keep only the canonical first admin; demote this one if it isn't it. Sign-ups can
       // finish in another order than they started, so `createdAt` alone could name two:
       // within one process, the first to get here stays the one.
+      const admins = list ? users.docs.filter(user => hasAnyRole(user, [adminRole], roleField)) : users.docs
       const known = firstAdmins.get(req.payload)
-      const [first] = [...(admins.docs as Array<{ id: unknown; createdAt?: unknown }>)].sort(
+      const [first] = [...(admins as Array<{ id: unknown; createdAt?: unknown }>)].sort(
         compareCreated
       )
-      const keep = admins.docs.some(({ id }) => String(id) === known) ? known : String(first?.id)
+      const keep = admins.some(({ id }) => String(id) === known) ? known : String(first?.id)
       if (keep && !inTransaction) firstAdmins.set(req.payload, keep)
-      if (admins.docs.length <= 1) return doc
+      if (admins.length <= 1) return doc
       if (keep === String(doc.id)) return doc
 
+      const demoted = list ? [defaultRole] : defaultRole
       await req.payload.update({
         collection: usersSlug,
         id: doc.id as string | number,
-        data: { [roleField]: defaultRole },
+        data: { [roleField]: demoted },
         overrideAccess: true,
         req,
       })
-      return { ...doc, [roleField]: defaultRole }
+      return { ...doc, [roleField]: demoted }
     } catch (error) {
       if (inTransaction) throw error
       console.warn(
@@ -642,21 +649,12 @@ function collectionFields(
   return fields
 }
 
-// Default access: admin-only read/delete, disabled manual create/update via admin UI
-// The adapter uses overrideAccess: true for programmatic operations from Better Auth
-const defaultAccess: NonNullable<CollectionConfig['access']> = {
-  read: isAdmin(),
-  create: () => false, // Manual creation disabled - Better Auth manages these
-  update: () => false, // Manual update disabled - Better Auth manages these
-  delete: isAdmin(),
-}
-
 function generateCollection(
   modelKey: string,
   table: ReturnType<typeof getAuthTables>[string],
   usePlural: boolean,
   adminGroup: string,
-  customAccess: BetterAuthCollectionsOptions['access'],
+  access: CollectionAccess,
   configureSaveToJWT: boolean,
   roleField: string,
   collectionSlugs: Record<string, string>,
@@ -679,7 +677,7 @@ function generateCollection(
       group: adminGroup,
       ...text.admin,
     },
-    access: restrictAccess(customAccess ? withDefaults(customAccess, isAdmin()) : defaultAccess, isSessionUser),
+    access: { ...access },
     fields,
     ...(indexes.length > 0 && { indexes }),
     timestamps: true,
@@ -1031,6 +1029,10 @@ export function augmentCollectionWithMissingFields(
 export function betterAuthCollections(
   options: BetterAuthCollectionsOptions = {}
 ): Plugin {
+  return collectionsForAdmin(options)
+}
+
+export function collectionsForAdmin(options: BetterAuthCollectionsOptions, adminRole?: string): Plugin {
   const {
     betterAuthOptions = {},
     skipCollections = ['user'],
@@ -1045,6 +1047,11 @@ export function betterAuthCollections(
     organizationApiKeyConfigs,
     customizeCollection,
   } = options
+
+  const checkAdmin = isAdmin({ adminRoles: [adminRole ?? 'admin'] })
+  // Better Auth creates and updates these records through the adapter with overrideAccess.
+  const defaults = { read: checkAdmin, create: () => false, update: () => false, delete: checkAdmin }
+  const generatedAccess = restrictAccess(access ? withDefaults(access, checkAdmin) : defaults, isSessionUser)
 
   const secretFieldsByModel = resolveSecretFields(secureSecretFields)
 
@@ -1075,7 +1082,7 @@ export function betterAuthCollections(
 
     const slugOf = (modelName: string) => usePlural ? pluralize(modelName) : modelName
     const collectionSlugs = Object.fromEntries(Object.entries(tables).map(([key, table]) => [key, slugOf(table.modelName ?? key)]))
-    const managedModels = new Set(['user', 'rateLimit', ...AUTH_MODELS])
+    const managedModels = new Set(['user', 'session', 'account', 'verification', 'rateLimit'])
     for (const plugin of betterAuthOptions.plugins ?? []) {
       if (authSchemaPlugins.has(plugin.id)) {
         for (const model of Object.keys(plugin.schema ?? {})) managedModels.add(model)
@@ -1129,7 +1136,7 @@ export function betterAuthCollections(
           configureSaveToJWT,
           secretFieldsByModel?.[modelKey],
           roleField,
-          ['admin', firstUserAdminOptions?.adminRole ?? 'admin'],
+          adminRole === undefined ? ['admin', firstUserAdminOptions?.adminRole ?? 'admin'] : [adminRole],
           collectionSlugs,
         )
 
@@ -1159,7 +1166,7 @@ export function betterAuthCollections(
         table,
         usePlural,
         adminGroup,
-        access,
+        generatedAccess,
         configureSaveToJWT,
         roleField,
         collectionSlugs,
@@ -1187,7 +1194,7 @@ export function betterAuthCollections(
 
       // Scope even the operations the site left to Payload. On v4, version reads inherit read.
       const rules = managedModels.has(modelKey)
-        ? restoreGeneratedAccess(collection, defaultAccess, isAdmin(), warnings)
+        ? restoreGeneratedAccess(collection, defaults, checkAdmin, warnings)
         : withDefaults(collection.access ?? {}, signedIn)
       if (payloadMajor === 3 && collection.versions && !rules.readVersions) rules.readVersions = signedIn
       generatedCollections.push({ ...collection, access: scopeGeneratedAccess(rules, usersSlug) })
@@ -1207,7 +1214,7 @@ export function betterAuthCollections(
       } }),
       ...(incomingConfig.db && { db: deleteRecordsWithUsers(incomingConfig.db, usersSlug, deleteOptions) }),
       collections: [...finalCollections, ...generatedCollections].map((collection) => {
-        const model = AUTH_MODELS.find((key) => collectionSlugs[key] === collection.slug)
+        const model = AUTH_MODELS.find((key) => managedModels.has(key) && collectionSlugs[key] === collection.slug)
         return model ? markWithModel(collection, model) : collection
       }),
       // Publish the role field so the main plugin, the login view and the access

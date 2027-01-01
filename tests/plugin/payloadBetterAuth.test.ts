@@ -107,6 +107,14 @@ describe('payloadBetterAuth configuration', () => {
     await expect(init()).rejects.toThrow(/input: false.*user.additionalFields.role/)
   })
 
+  it('refuses a factory that discards the HTTP rules without changing the schema', async () => {
+    const config = await payloadBetterAuth({
+      options: { baseURL: 'http://localhost:3000', secret: 'local-test-only-secret-for-http-rules' },
+      auth: configured => betterAuth({ ...configured, plugins: [] }),
+    })({ db: { name: 'sqlite', defaultIDType: 'text' }, routes: { api: '/api' } } as Config)
+    await expect(config.onInit!({ config, db: config.db } as BasePayload)).rejects.toThrow(/supplied options.plugins/)
+  })
+
   it('awaits an async auth factory before checking its resolved options', async () => {
     const options = { baseURL: 'http://localhost:3000', secret: 'local-test-only-secret-for-async-factory' }
     const config = await payloadBetterAuth({ options, auth: async configured => betterAuth(configured) })({
@@ -135,6 +143,16 @@ describe('payloadBetterAuth configuration', () => {
       expect(warn.mock.calls.find(([m]) => String(m).includes('omitted by customizeCollection'))?.[0])
         .toContain('"users": create, update, delete, admin' + (onPayload4 ? '.' : ', readVersions.'))
     } finally { warn.mockRestore() }
+  })
+
+  it.each(['passkey', 'twoFactor'])('leaves a site plugin model named %s to Payload', async model => {
+    const { config } = await setup({
+      options: { plugins: [{ id: 'tickets', schema: { [model]: { modelName: 'ticket', fields: { title: { type: 'string' } } } } }] },
+      customizeCollection: (key, c) => key === model ? { ...c, access: { read: () => true } } : c,
+    })
+    const tickets = config.collections!.find(c => c.slug === 'tickets')!
+    expect(tickets.custom?.betterAuthModel).toBeUndefined()
+    expect(await tickets.access!.create!({ req: { user: { id: 1, collection: 'users' } } } as never)).toBe(true)
   })
 
   it('restores omitted operations on renamed first-party plugin tables and preserves explicit rules', async () => {
@@ -263,11 +281,20 @@ describe('payloadBetterAuth configuration', () => {
     expect(auth).not.toHaveBeenCalled()
   })
 
+  it('keeps panel roles out of the generated fallback select', async () => {
+    const { config } = await setup({ firstUserAdmin: { adminRole: 'owner', defaultRole: 'reader' },
+      admin: { login: { requiredRole: ['owner', 'editor'] } } })
+    expect(config.collections![0].fields).toContainEqual(expect.objectContaining({
+      name: 'role', type: 'select', defaultValue: 'reader',
+      options: [{ label: 'Reader', value: 'reader' }, { label: 'Owner', value: 'owner' }],
+    }))
+  })
+
   it('preserves a declared default role in generated users', async () => {
     const { config } = await setup({ options: {
       user: { additionalFields: { role: { type: 'string', defaultValue: 'reader', input: false } } },
     } })
-    expect(config.collections![0].fields).toContainEqual(expect.objectContaining({ name: 'role', defaultValue: 'reader' }))
+    expect(config.collections![0].fields).toContainEqual(expect.objectContaining({ name: 'role', type: 'text', defaultValue: 'reader' }))
   })
 
   it('refuses a database plugin supplied only inside the auth factory', async () => {

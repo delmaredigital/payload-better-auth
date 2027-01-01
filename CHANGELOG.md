@@ -15,9 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- In the one-call setup, a custom first administrator role also grants default access to the generated auth collections, panel and API-key management. A role declared in Better Auth uses its declared field type on generated users. Keeping an existing Users collection preserves its role column.
 - If `customizeCollection` leaves out an access rule on a built-in Better Auth collection, the plugin now restores its default for that operation and lists it at startup. Generated auth tables allow administrators to read and delete records and reserve creation and updates for Better Auth. On Payload 3 their version history is also administrator-only. Payload 4 inherits the read rule for versions. To keep the old signed-in behavior for a particular operation, return it explicitly, for example `update: ({ req }) => Boolean(req.user)`. Site-defined plugin models keep their previous defaults.
 
 ### Added
+
+- The one-call setup checks API-key access, key-management roles and banned users’ session cookies when you mount Better Auth’s HTTP handler yourself.
 
 - Configure Better Auth once with `payloadBetterAuth({ options, auth })`. It sets up users, plugin collections and admin login, and picks the ID settings and auth route for your Payload site. Existing users collections and the separate setup functions are still supported.
 

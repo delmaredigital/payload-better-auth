@@ -5,6 +5,21 @@ import { getRoleField, normalizeRoles } from '../utils/access.js'
 import { isApiKeyRequest } from '../utils/apiKeyRequest.js'
 import { probeWith } from '../utils/credential.js'
 
+/** A factory may close over different options. Check that Payload has the table and field
+ * names that Better Auth will use. Types, constraints and defaults are outside this check. */
+export function checkSchemaNames(schema: ReturnType<typeof getAuthTables>, runtimeTables: ReturnType<typeof getAuthTables>) {
+  for (const key of new Set([...Object.keys(schema), ...Object.keys(runtimeTables)])) {
+    const planned = schema[key]
+    const table = runtimeTables[key]
+    if (!planned || !table || planned.modelName !== table.modelName ||
+        Object.keys(planned.fields).length !== Object.keys(table.fields).length ||
+        Object.entries(table.fields).some(([key, field]) => !planned.fields[key] ||
+          (field.fieldName ?? key) !== (planned.fields[key].fieldName ?? key))) {
+      throw new Error(`[payloadBetterAuth] The auth factory changed the schema for '${key}'. Declare its plugins in options.plugins and pass the supplied options to betterAuth().`)
+    }
+  }
+}
+
 /** The Payload this plugin loaded. Payload 3 has `createLocalReq`, which Payload 4 dropped. */
 export const payloadMajor = 'createLocalReq' in payloadExports ? 3 : 4
 

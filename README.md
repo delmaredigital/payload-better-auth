@@ -5,7 +5,7 @@
 Offer everything from email and password to passkeys and single sign-on, with one account for your site and admin panel.
 
 - **Choose how people sign in.** Email and password, Google and other social logins, single sign-on (OIDC), passkeys, email links or email codes. Add two-factor for extra protection.
-- **Get a login page that matches your setup.** The Payload admin login picks up passwords, email links and email codes when you enable them. Passkeys and social buttons each take one more setting. Screens for managing two-factor, passkeys and API keys are included.
+- **Get a login page that matches your setup.** The Payload admin login picks up passwords, email links and email codes when you enable them. The one-call setup also detects passkeys. To show social buttons, choose which providers to display. Screens for managing two-factor, passkeys and API keys are included.
 - **Let other apps and AI assistants connect.** Your site can be the "Sign in with…" for other apps. Add an MCP server that uses it, and people can connect Claude or ChatGPT too. They approve what each one may do.
 - **Build for teams.** Let people create organizations and invite members, and issue API keys with specific permissions.
 - **Decide who can do what.** Write Payload access rules based on the signed-in user, their role or an API key's permissions.
@@ -82,8 +82,10 @@ If your site uses Better Auth plugins with a client counterpart, list those clie
 
 ### 3. Server-Side Session
 
-```ts
+```tsx
+import config from '@payload-config'
 import { headers } from 'next/headers'
+import { redirect } from 'next/navigation'
 import { getPayload } from 'payload'
 import { getServerSession } from '@delmaredigital/payload-better-auth'
 
@@ -102,6 +104,9 @@ Sessions slide the way Better Auth documents (`session.updateAge`): once the ref
 
 ```ts
 // app/api/whoami/route.ts
+import config from '@payload-config'
+import { getPayload } from 'payload'
+
 export async function GET(req: Request) {
   const payload = await getPayload({ config })
   const { user, responseHeaders } = await payload.auth({ headers: req.headers, canSetHeaders: true })
@@ -114,6 +119,8 @@ export async function GET(req: Request) {
 The one-call setup derives Better Auth's `basePath` from Payload's API route and the auth mount. With the passkey plugin installed and listed in `options.plugins`, it selects the passkey login page automatically.
 
 ### Set it up in separate steps
+
+When moving to the one-call setup, `firstUserAdmin.adminRole` also sets the default role for panel login, API-key management and administrator access to generated auth collections. Explicit panel and key-management settings still apply. Keep your existing Users collection to preserve its role column. On a generated collection, a role declared by Better Auth or one of its plugins uses its declared field type. For example, replacing an existing select with the admin plugin’s string role changes a Postgres enum column to `varchar`. Only the built-in fallback creates a select with the default and administrator roles.
 
 You can still define your Users collection with `betterAuthStrategy()`, generate plugin collections with `betterAuthCollections()`, and initialize Better Auth with `createBetterAuthPlugin()` and `payloadAdapter()`. Pass the same Better Auth options to the collection generator, auth factory and admin UI. See the [manual setup and users collection](https://plugins.delmaredigital.com/docs/better-auth/quick-start).
 

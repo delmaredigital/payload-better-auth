@@ -19,7 +19,7 @@ function localCall(callReq?: CallReq, error?: Error) {
 function makeReq(opts: {
   user?: unknown
   count?: number
-  admins?: Array<{ id: unknown; createdAt?: unknown; role?: string }>
+  admins?: Array<{ id: unknown; createdAt?: unknown; role?: string | string[] }>
   transactionID?: string
   countError?: Error
   findError?: Error
@@ -221,12 +221,12 @@ describe('collections firstUserAdmin after (H2 race convergence)', () => {
   })
 
   it('converges when the bootstrap admin role is stored as an array', async () => {
-    const { req, find, update } = makeReq({ admins: [{ id: 1, role: 'admin' }, { id: 2, role: 'admin' }] })
+    const { req, find, update } = makeReq({ admins: [{ id: 0, role: ['reader'] }, { id: 1, role: ['admin'] }, { id: 2, role: ['admin'] }] })
     const doc = { id: 2, role: ['admin'] }
     const result = await after({ doc, operation: 'create', req, context: { ...marked } } as never)
     expect(find).toHaveBeenCalledWith(expect.objectContaining({ req }))
-    expect(update).toHaveBeenCalledWith(expect.objectContaining({ req, id: 2, data: { role: 'user' } }))
-    expect((result as Record<string, unknown>).role).toBe('user')
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ req, id: 2, data: { role: ['user'] } }))
+    expect((result as Record<string, unknown>).role).toEqual(['user'])
   })
 
   it('keeps the canonical first admin', async () => {

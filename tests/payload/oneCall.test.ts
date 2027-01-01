@@ -83,7 +83,7 @@ describe('one-call setup', () => {
   })
 
   it.each(['generated', 'existing'] as const)('admits an editor to the panel while reserving management of %s users for the administrator', async oneCall => {
-    const site = await startSite('serial', { oneCall, adminOptions: { login: { requiredRole: ['admin', 'editor'] } } })
+    const site = await startSite('serial', { oneCall, additionalFields: { role: { type: 'string', input: false } }, adminOptions: { login: { requiredRole: ['admin', 'editor'] } } })
     try {
       const admin = site.browser()
       const first = await admin.signUp('first')
