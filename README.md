@@ -4,13 +4,13 @@
 
 Offer everything from email and password to passkeys and single sign-on, with one account for your site and admin panel.
 
-- **Choose how people sign in.** Email and password, Google and other social logins, single sign-on, passkeys, email links or email codes. Add two-factor for extra protection.
-- **Get a login page that matches your setup.** The Payload admin login shows the methods you enable, with separate settings for passkeys and social buttons. Screens for managing two-factor, passkeys and API keys are included.
-- **Let other apps and AI assistants connect.** Your site can be the "Sign in with…" for other apps. Add an MCP server, and people can connect Claude or ChatGPT too. They approve what each one may do.
+- **Choose how people sign in.** Email and password, Google and other social logins, single sign-on (OIDC), passkeys, email links or email codes. Add two-factor for extra protection.
+- **Get a login page that matches your setup.** The Payload admin login picks up passwords, email links and email codes when you enable them. Passkeys and social buttons each take one more setting. Screens for managing two-factor, passkeys and API keys are included.
+- **Let other apps and AI assistants connect.** Your site can be the "Sign in with…" for other apps. Add an MCP server that uses it, and people can connect Claude or ChatGPT too. They approve what each one may do.
 - **Build for teams.** Let people create organizations and invite members, and issue API keys with specific permissions.
 - **Decide who can do what.** Write Payload access rules based on the signed-in user, their role or an API key's permissions.
-- **Keep your data in your own database.** Users and sessions live in Payload, on Postgres, SQLite or MongoDB. Add a Better Auth plugin, even one you wrote, and its collections are created for you.
-- **Use the [Better Auth](https://better-auth.com) you already know.** Same configuration, plugins, client and docs, so your coding agent can get to work without learning another API.
+- **Keep your data in your own database.** By default, users and sessions live in Payload, on Postgres, SQLite or MongoDB. Collections are created from your Better Auth options, including the plugins you write yourself.
+- **Use the [Better Auth](https://better-auth.com) you already know.** Same configuration, client and docs, so your coding agent can get to work without learning another API.
 
 Leave out Better Auth's `nextCookies()` plugin, because this one already handles cookies. See [plugin compatibility](https://plugins.delmaredigital.com/docs/better-auth/guides/plugin-compatibility).
 
