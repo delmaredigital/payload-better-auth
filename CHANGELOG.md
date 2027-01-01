@@ -5,24 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.42.0] - 2027-01-01
+
+There is no database migration. Your current setup keeps working.
+
+### BREAKING
+
+- **Access rules you leave out in `customizeCollection`.** When you returned an `access` without some operation for one of Better Auth's own collections, such as `members` or `sessions`, every signed-in user could do it. On `members`, that let people make themselves the owner of an organization. The plugin now fills in its own rule and names the operations at startup: administrators can read and delete, and only Better Auth creates and updates. On Payload 3, version history is for administrators too.
+
+  **What to do:** if you replace `access` in `customizeCollection`, look at the startup message. Where people should be able to do something it names, write the rule yourself, such as `update: orgAdmins`. Collections of your own Better Auth plugins keep their previous defaults.
 
 ### Security
 
-- On sites using `enableSessionForAPIKeys` and a `customAPIKeyGetter` that depends on the request or its path, the Payload route now requires a valid sign-in session to create, list, update or delete API keys.
-- The one-call setup reserves management of users for `firstUserAdmin.adminRole` (default `admin`). Additional panel login roles grant panel access only on the Users collection. Startup rejects roles writable through Better Auth and names the required `input: false` setting.
-- When API-key management inherits multiple panel login roles and `admin.login.requireAllRoles` is enabled, the API-key endpoints and permission helpers require all those roles. An explicit `admin.apiKey.requiredRole` list still accepts any listed role.
-- On Payload 3, sites with versions enabled on an existing Better Auth users collection need a separate rule for reading version history. The one-call setup now fills a missing `access.readVersions` with an administrator check. Payload 4 inherits the collection’s read rule.
-
-### Changed
-
-- In the one-call setup, a custom first administrator role also grants default access to the generated auth collections, panel and API-key management. A role declared in Better Auth uses its declared field type on generated users. Keeping an existing Users collection preserves its role column.
-- If `customizeCollection` leaves out an access rule on a built-in Better Auth collection, the plugin now restores its default for that operation and lists it at startup. Generated auth tables allow administrators to read and delete records and reserve creation and updates for Better Auth. On Payload 3 their version history is also administrator-only. Payload 4 inherits the read rule for versions. To keep the old signed-in behavior for a particular operation, return it explicitly, for example `update: ({ req }) => Boolean(req.user)`. Site-defined plugin models keep their previous defaults.
+- On sites with `enableSessionForAPIKeys` and a `customAPIKeyGetter` that depends on the request or its path, an administrator's API key could create, list, change and delete API keys, whatever its permissions. That now takes a sign-in. Other sites are not affected.
 
 ### Added
 
-- Sites that mount Better Auth’s handler themselves now get a startup message naming the API-key or ban checks provided by the Payload route.
-- Configure Better Auth once with `payloadBetterAuth({ options, auth })`. It sets up users, plugin collections and admin login, and picks the ID settings and auth route for your Payload site. Existing users collections and the separate setup functions are still supported.
+- **One plugin for the whole setup.** `payloadBetterAuth({ options, auth })` takes your Better Auth options once and sets up the users collection, the other collections, the admin login, the ID settings and the auth route. It keeps a users collection of your own, and the separate functions stay supported. See the [quick start](https://plugins.delmaredigital.com/docs/better-auth/quick-start).
+  - `firstUserAdmin.adminRole` names the administrator role for users, the admin panel, API keys and the generated collections. Other roles in `admin.login.requiredRole` only open the panel.
+  - It refuses to start when people could choose their own role, and says which setting to change.
+  - Missing access rules on your users collection are filled in and named at startup.
+- A role stored as a list (`string[]` or `json`) works with the first administrator and the default role, in both setups.
+- A message at startup when you mount Better Auth's handler yourself (`autoRegisterEndpoints: false`), naming the checks for API keys and banned people that only the plugin's own route makes.
+
+### Changed
+
+- Better Auth's `nextCookies()` works with the admin panel, and the plugin no longer warns about it. The problem itself was fixed in 0.13.0.
+- When API key management inherits several login roles and `admin.login.requireAllRoles` is on, it requires all of them. A list in `admin.apiKey.requiredRole` still accepts any one.
 
 ## [0.41.2] - 2027-01-01
 

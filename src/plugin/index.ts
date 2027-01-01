@@ -1036,23 +1036,6 @@ export function createBetterAuthPlugin(
           if (rules.length) console.warn(`[payload-better-auth] With autoRegisterEndpoints: false, a handler you mount yourself skips the Payload route's checks to ${rules.join(' and ')}. Use the Payload route or apply those checks in your handler.`)
         }
 
-        // Warn if nextCookies() plugin is detected — it's incompatible with Payload CMS.
-        // Check via betterAuthOptions (if provided) or the auth instance's options.
-        const pluginsToCheck =
-          options.admin?.betterAuthOptions?.plugins ??
-          (auth as unknown as { options?: { plugins?: Array<{ id?: string }> } }).options?.plugins
-        if (pluginsToCheck?.some((p: { id?: string }) => p.id === 'next-cookies')) {
-          console.warn(
-            '\n⚠️  [payload-better-auth] The nextCookies() plugin was detected in your Better Auth config.\n' +
-            '   This plugin is INCOMPATIBLE with Payload CMS and will cause infinite form-state\n' +
-            '   submissions and input resets in the admin panel.\n\n' +
-            '   The nextCookies() plugin is designed for Server Actions, but payload-better-auth\n' +
-            '   handles cookie passthrough automatically via its endpoint proxy.\n\n' +
-            '   → Remove nextCookies() from your Better Auth plugins to fix this issue.\n' +
-            '   → See: https://github.com/delmaredigital/payload-better-auth/issues/15\n'
-          )
-        }
-
         // Better Auth's router 404s any request whose pathname doesn't start
         // with its own `basePath` (default '/api/auth'), while this plugin
         // mounts the endpoints at `routes.api` + `authBasePath`. With a

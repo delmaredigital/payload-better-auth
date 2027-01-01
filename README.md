@@ -12,7 +12,7 @@ Offer everything from email and password to passkeys and single sign-on, with on
 - **Keep your data in your own database.** By default, users and sessions live in Payload, on Postgres, SQLite or MongoDB. Collections are created from your Better Auth options, including the plugins you write yourself.
 - **Use the [Better Auth](https://better-auth.com) you already know.** Same configuration, client and docs, so your coding agent can get to work without learning another API.
 
-Leave out Better Auth's `nextCookies()` plugin, because this one already handles cookies. See [plugin compatibility](https://plugins.delmaredigital.com/docs/better-auth/guides/plugin-compatibility).
+Better Auth's `nextCookies()` plugin works with the Payload admin panel. Use it when your Next.js Server Actions need to set authentication cookies.
 
 <p align="center">
   <a href="https://github.com/delmaredigital/dd-starter"><img src="https://img.shields.io/badge/Starter_Template-Use_This-blue?style=for-the-badge&logo=github&logoColor=white" alt="Starter Template - Use This"></a>

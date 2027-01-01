@@ -2,7 +2,6 @@ import { apiKey } from '@better-auth/api-key'
 import { passkey } from '@better-auth/passkey'
 import { betterAuth, type BetterAuthOptions } from 'better-auth'
 import { admin, deviceAuthorization, organization } from 'better-auth/plugins'
-import { nextCookies } from 'better-auth/next-js'
 import { vi } from 'vitest'
 import type { Config, BasePayload, CollectionConfig } from 'payload'
 import { createBetterAuthPlugin, payloadBetterAuth, type PayloadBetterAuthOptions } from '../../src/index.js'
@@ -268,15 +267,14 @@ describe('payloadBetterAuth configuration', () => {
     expect(customizeCollection.mock.calls.map(([k]) => k).sort()).toEqual(['account', 'session', 'user'])
   })
 
-  it('leaves a different admin.user and warns once; keeps the nextCookies warning', async () => {
+  it('leaves a different admin.user and warns once', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const { config, init } = await setup({ options: { plugins: [nextCookies()] } }, { admin: { user: 'staff' } })
+      const { config, init } = await setup({}, { admin: { user: 'staff' } })
       await init()
       await init()
       expect(config.admin?.user).toBe('staff')
       expect(warn.mock.calls.filter(([msg]) => String(msg).includes('set admin.user to "users"'))).toHaveLength(1)
-      expect(warn.mock.calls.filter(([msg]) => String(msg).includes('nextCookies()'))).toHaveLength(1)
     } finally { warn.mockRestore() }
   })
 
