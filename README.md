@@ -14,6 +14,12 @@ Offer everything from email and password to passkeys and single sign-on, with on
 
 Better Auth's `nextCookies()` plugin works with the Payload admin panel. Use it when your Next.js Server Actions need to set authentication cookies.
 
+## Why another Better Auth plugin?
+
+Payload already had one, [payload-auth](https://github.com/payload-auth/payload-auth). We wanted something less opinionated: you keep your own Better Auth setup, every Better Auth plugin gets its collections, and we leave out extras that sites do differently, such as admin invitations. We use it in our own sites, so we keep it current.
+
+If you want those extras ready-made, payload-auth may suit you better. [See how the two compare](https://plugins.delmaredigital.com/docs/better-auth/why).
+
 <p align="center">
   <a href="https://github.com/delmaredigital/dd-starter"><img src="https://img.shields.io/badge/Starter_Template-Use_This-blue?style=for-the-badge&logo=github&logoColor=white" alt="Starter Template - Use This"></a>
 </p>
